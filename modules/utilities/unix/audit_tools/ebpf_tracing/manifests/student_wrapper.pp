@@ -15,12 +15,15 @@ class ebpf_tracing::student_wrapper {
       require => Class['ebpf_tracing::install'],
     }
 
+    # sudo uses the last matching rule, and a sudoer's "user ALL=(ALL) ALL" line (parameterised_accounts
+    # super_user appends one to /etc/sudoers, after this directory is read) would otherwise win and ask for
+    # a password. The Defaults line applies to the command whichever rule matched.
     file { '/etc/sudoers.d/tracee-watch':
       ensure       => file,
       owner        => 'root',
       group        => 'root',
       mode         => '0440',
-      content      => "ALL ALL=(root) NOPASSWD: /usr/local/sbin/tracee-watch\n",
+      content      => "ALL ALL=(root) NOPASSWD: /usr/local/sbin/tracee-watch\nDefaults!/usr/local/sbin/tracee-watch !authenticate\n",
       validate_cmd => '/usr/sbin/visudo -cf %',
       require      => [Package['sudo'], File['/usr/local/sbin/tracee-watch']],
     }

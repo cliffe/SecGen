@@ -219,7 +219,7 @@ def build_vms(scenario, project_dir, options)
 
   while retry_count >= 0 and !successful_creation
     options[:build_attempts] += 1
-    vagrant_timeout = options[:vagrant_timeout] ? options[:vagrant_timeout] * 60 : nil
+    vagrant_timeout = options[:vagrant_timeout] ? options[:vagrant_timeout] * 60 : 45 * 60
     vagrant_output = GemExec.exe('vagrant', project_dir, "#{command} #{system}", timeout: vagrant_timeout)
     if vagrant_output[:status] == 0 and !proxmox_tests and !post_provision_tests(project_dir, options)
       # Built, but a test didn't PASS (FAIL, or SKIP: couldn't be verified). Not a build flake, so retrying won't help.

@@ -4,6 +4,9 @@
           xsi:schemaLocation="http://www.github/cliffe/SecGen/scenario">
   <name>Poisoning data and planting backdoors</name>
   <author>Thomas Shaw</author>
+  <author>Hossein Abroshan</author>
+  <author>Syed Waquas</author>
+  <author>Mohammad Abdul Mughni</author>
   <description>
     A company retrains its machine learning model from data it collects, without looking too closely at that data. In this lab you will poison a training set. You will first make the model misread one digit as another by changing labels, then plant a hidden backdoor that makes it obey a secret trigger while it continues to look healthy.
 

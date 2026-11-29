@@ -4,6 +4,9 @@
           xsi:schemaLocation="http://www.github/cliffe/SecGen/scenario">
   <name>Fooling a machine learning model</name>
   <author>Thomas Shaw</author>
+  <author>Hossein Abroshan</author>
+  <author>Syed Waquas</author>
+  <author>Mohammad Abdul Mughni</author>
   <description>
     A model that performs well on test data can still be fooled. In this lab you will make a deployed digit reader give the wrong answer: first with ordinary rotations and shifts, then by using the model's own gradients to make changes too small for a person to notice, and finally by forcing the answer of your choice.
 

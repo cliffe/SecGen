@@ -75,3 +75,39 @@ release (stop any running container first): 22.04 (Ruby 3.0), 24.04 (Ruby 3.2, t
 default) or 26.04 (Ruby 3.3). 20.04 isn't supported for the image: its apt can't verify
 HashiCorp's current repository key. Gemfile.lock is resolved under Ruby 2.7, so a native
 install on 20.04 still works (see the comment at the top of the Gemfile).
+
+## The KubeVirt development container
+
+`docker/Dockerfile.dev` is a second image, for the [KubeVirt provider](../README-KubeVirt.md):
+Ruby and the gems, `kubectl`, `virtctl`, `ssh` and `qemu-img`, but no VirtualBox or Vagrant.
+KubeVirt labs are driven through the cluster's API, so it needs no kernel drivers, and runs as
+a pod in the cluster (the default, needing nothing on the machine but `kubectl`) or under Docker
+or Podman (`--docker`). `docker/secgen-dev.sh` runs it either way, with the checkout mounted at
+`/secgen` and commands run as you:
+
+```bash
+sudo scripts/kubevirt-rke2-setup --dev-container   # once: the cluster, and this pod in it
+
+docker/secgen-dev.sh shell
+docker/secgen-dev.sh run -s scenarios/examples/network_examples/networks_default.xml \
+  --kubevirt-namespace secgen-lab --kubevirt-create-namespace
+docker/secgen-dev.sh stop                   # deletes the secgen-dev namespace (not the labs)
+docker/secgen-dev.sh start                  # (re)deploys it, rebuilding the image if needed
+
+docker/secgen-dev.sh --docker shell         # the same commands, in a local container
+```
+
+- **Kubernetes (default):** a Deployment in namespace `secgen-dev`, on the RKE2 cluster on this
+  machine. The image is built in the cluster by a BuildKit Job, which imports it straight into
+  the node's containerd, so no Docker or registry is needed. The checkout is a `hostPath`, and
+  the pods are pinned to this machine's node.
+  - The kubeconfig is `$KUBECONFIG`, else `~/.kube/rke2.yaml` (written by the setup script),
+    never the ambient `~/.kube/config`. A cluster with no node on this machine is refused, so
+    the script cannot deploy to some other cluster by accident.
+  - The pod's service account is bound to `cluster-admin` (SecGen creates lab namespaces, VMs
+    and networks), so `kubectl` and `virtctl` in it need no kubeconfig. Only use this on a
+    cluster of your own.
+- **`--docker`:** uses the host's network and its `~/.kube` (`config` and `rke2.yaml`), so a
+  cluster on `127.0.0.1:6443` is reachable as from the host.
+- The image is tagged by a hash of its inputs (`Dockerfile.dev`, `entrypoint.sh`, the
+  Gemfile), so it is rebuilt only when they change.

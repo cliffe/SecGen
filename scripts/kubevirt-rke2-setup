@@ -48,6 +48,10 @@ LOCAL_PATH_VERSION=${LOCAL_PATH_VERSION:-v0.0.37}
 # headlamp-local's forwarder from 127.0.0.1:$HEADLAMP_LOCAL_PORT to Headlamp
 SOCAT_IMAGE=${SOCAT_IMAGE:-docker.io/alpine/socat:1.8.1.3}
 HEADLAMP_LOCAL_PORT=${HEADLAMP_LOCAL_PORT:-4466}
+# Headlamp's KubeVirt plugin (VM views and actions): github.com/naval-group/headlamp-kubevirt,
+# pinned by version and the release's sha256 (change both together)
+HEADLAMP_KUBEVIRT_VERSION=${HEADLAMP_KUBEVIRT_VERSION:-0.3.1}
+HEADLAMP_KUBEVIRT_SHA256=${HEADLAMP_KUBEVIRT_SHA256:-cfa1cd937c9267366ec8e8be0bbbf865d891c5d97a5a48a37a385c24ddb90a71}
 HEADLAMP_VERSION=${HEADLAMP_VERSION:-0.46.0}
 # Rancher 2.15 (the current stable) only supports Kubernetes < 1.37; 2.16 is still an rc
 RANCHER_VERSION=${RANCHER_VERSION:-2.16.0-rc6}
@@ -433,13 +437,48 @@ helm_job_done() {
   [[ -n $uid && $uid != "$2" && $ok == 1 ]]
 }
 
+# Headlamp values for its KubeVirt plugin: an init container (the forwarder's alpine image, so no
+# other image) downloads the pinned release, checks its sha256 and unpacks it into the plugins
+# directory. Not the chart's pluginsManager: that runs the latest plugin installer from npm on
+# every start, and this Headlamp acts as cluster-admin.
+headlamp_plugin_values() {
+  cat <<EOF
+initContainers:
+- name: kubevirt-plugin
+  image: $SOCAT_IMAGE
+  command: [sh, -ec]
+  args:
+  - |
+    cd /tmp
+    wget -q -O plugin.tgz https://github.com/naval-group/headlamp-kubevirt/releases/download/v$HEADLAMP_KUBEVIRT_VERSION/headlamp-kubevirt-$HEADLAMP_KUBEVIRT_VERSION.tar.gz
+    echo "$HEADLAMP_KUBEVIRT_SHA256  plugin.tgz" | sha256sum -c -
+    tar xzf plugin.tgz -C /plugins
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65534
+    runAsGroup: 65534
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop: [ALL]
+  volumeMounts:
+  - {name: plugins, mountPath: /plugins}
+  - {name: plugin-download, mountPath: /tmp}
+volumes:
+- {name: plugins, emptyDir: {}}
+- {name: plugin-download, emptyDir: {}}
+volumeMounts:
+- {name: plugins, mountPath: /headlamp/plugins}
+EOF
+}
+
 # headlamp-local: no login, and no ingress. Headlamp signs every visitor in as its service account
 # (cluster-admin), so it is served only on this machine's loopback: a small forwarder pod, part of
 # the Headlamp release, holds hostPort 127.0.0.1:$HEADLAMP_LOCAL_PORT (the CNI's portmap plugin,
 # as for Traefik's 80/443) and passes connections to Headlamp's service. Anyone logged in to this
 # machine (and any host-network pod) can therefore open it.
 install_headlamp_local() {
-  helm_chart headlamp https://kubernetes-sigs.github.io/headlamp/ headlamp "$HEADLAMP_VERSION" headlamp <<EOF
+  { headlamp_plugin_values; cat <<EOF
 serviceAccount:
   name: headlamp
 config:
@@ -496,6 +535,7 @@ extraManifests:
             capabilities:
               drop: [ALL]
 EOF
+  } | helm_chart headlamp https://kubernetes-sigs.github.io/headlamp/ headlamp "$HEADLAMP_VERSION" headlamp
   wait_for "Headlamp" 600 k -n headlamp rollout status deploy/headlamp --timeout=5s
   wait_for "Headlamp's local forwarder" 600 k -n headlamp rollout status deploy/headlamp-localhost --timeout=5s
 }
@@ -513,7 +553,7 @@ install_ui() {
   UI_HOST=$UI.$NODE_IP.sslip.io
 
   if [[ $UI == headlamp ]]; then
-    helm_chart headlamp https://kubernetes-sigs.github.io/headlamp/ headlamp "$HEADLAMP_VERSION" headlamp <<EOF
+    { headlamp_plugin_values; cat <<EOF
 serviceAccount:
   name: headlamp
 ingress:
@@ -527,6 +567,7 @@ ingress:
   tls:
   - hosts: [$UI_HOST]
 EOF
+    } | helm_chart headlamp https://kubernetes-sigs.github.io/headlamp/ headlamp "$HEADLAMP_VERSION" headlamp
     wait_for "Headlamp" 600 k -n headlamp rollout status deploy/headlamp --timeout=5s
   else
     # Rancher's ingress certificate is issued by cert-manager
@@ -571,6 +612,7 @@ check() {
   if [[ $UI == headlamp-local ]]; then
     ck "Headlamp answers at http://127.0.0.1:$HEADLAMP_LOCAL_PORT" curl -sf -o /dev/null "http://127.0.0.1:$HEADLAMP_LOCAL_PORT/"
     ck "Headlamp has no ingress" test -z "$(k -n headlamp get ingress -o name)"
+    ck "Headlamp's KubeVirt plugin is loaded" bash -c "curl -sf http://127.0.0.1:$HEADLAMP_LOCAL_PORT/plugins | grep -q kubevirt"
     ck "Headlamp is not served on $NODE_IP:$HEADLAMP_LOCAL_PORT" bash -c "! curl -s -m 3 -o /dev/null http://$NODE_IP:$HEADLAMP_LOCAL_PORT/"
   elif [[ -n $UI ]]; then
     ck "$UI answers at https://$UI_HOST" curl -skf -o /dev/null --resolve "$UI_HOST:443:$NODE_IP" "https://$UI_HOST/"

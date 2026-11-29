@@ -185,8 +185,12 @@ one script, with no Docker needed: then `docker/secgen-dev.sh shell` (see [docke
   Headlamp release (`alpine/socat`) holds that port on this machine's loopback only, the way
   Traefik holds 80/443. Headlamp acts as its own cluster-admin service account for every visitor,
   so anyone logged in to this machine (and any host-network pod) can use it as cluster-admin:
-  fine on a single-user machine, not on a shared one (use `--ui headlamp` there). KubeVirt's
-  objects show up as custom resources.
+  fine on a single-user machine, not on a shared one (use `--ui headlamp` there).
+- Both Headlamp modes include the [KubeVirt plugin](https://github.com/naval-group/headlamp-kubevirt)
+  (views and actions for virtual machines), pinned by version and sha256
+  (`HEADLAMP_KUBEVIRT_VERSION`, `HEADLAMP_KUBEVIRT_SHA256`) and installed by an init container
+  rather than the chart's plugin manager, which fetches the latest installer from npm on every
+  start. A plugin runs with Headlamp's access, which here is cluster-admin.
 - **Headlamp, served** (`--ui headlamp`): the same, at `https://headlamp.<node-ip>.sslip.io`
   through RKE2's Traefik (sslip.io resolves that name to the node's address, so no DNS setup is
   needed; the certificate is self-signed), with a service-account token to sign in

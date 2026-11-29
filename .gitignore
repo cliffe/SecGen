@@ -7,7 +7,6 @@ log
 .directory
 batch/failed
 batch/successful
-lib/test/tmp
 modules/generators/challenges/exif/secgen_local/tmp.jpg
 modules/generators/challenges/compression/zip/tmp
 modules/generators/challenges/image/random_jpg/secgen_local/tmp.jpg
@@ -26,3 +25,5 @@ plans/
 
 # Personal Claude Code instructions (environment-specific)
 CLAUDE.local.md
+test_results
+.claude/settings.local.json

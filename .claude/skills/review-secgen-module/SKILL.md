@@ -5,6 +5,10 @@ description: Review a SecGen vulnerability/service/utility module for correctnes
 
 # Review a SecGen module
 
+> **Paths** in this skill are relative to the SecGen repository root (or your
+> worktree of it). If your session runs from a parent directory holding several
+> repos, prefix them with the SecGen checkout, e.g. `SecGen/scripts/secgen-dev-run`.
+
 Check a SecGen module for internal consistency between its `secgen_metadata.xml` (the declaration of inputs) and its Puppet manifests (the code that consumes those inputs and actually provisions the vulnerable/insecure state).
 
 The single most important property: **every input the module declares must have a sane default, be read by the Puppet code, and — for leak/encode inputs — must actually reach the attacker.** A module that declares `strings_to_leak` but never leaks them is broken: the challenge has no payload to find.
@@ -171,7 +175,19 @@ Sanity-check `<default_input>` generator choices:
 - `strings_to_leak` / `strings_to_pre_leak` → `message_generator` (or a nested generator/encoder producing text).
 - `leaked_filenames` / `pre_leaked_filenames` → `filename_generator` or a literal `<value>`.
 - `server_name` / usernames → `username_generator`.
+- Weak passwords in vulnerability modules → `<generator type="weak_password_generator"/>`, never a literal `<value>` (see below).
 - `port` → a literal `<value>` (e.g. `21`). Flag mismatches (e.g. a filename fact defaulting to a message generator).
+
+**Vulnerability modules must not hard-code weak passwords.** When writing a module, or reviewing one, flag any weak password set as a literal in `secgen_metadata.xml` (`<value>password123</value>`) or written directly into a manifest or template. A fixed password is the same on every build, so one published answer solves every copy. Declare it as an input instead:
+
+```xml
+<read_fact>known_password</read_fact>
+<default_input into="known_password">
+  <generator type="weak_password_generator"/>
+</default_input>
+```
+
+The manifest must read the value from `$secgen_parameters`, and the module's `secgen_test` must take it from `json_inputs` instead of assuming a fixed string. Only literals are in scope: leave a `strong_password_generator` default alone where the password is not part of the attack. The one exception is a vulnerability that *is* a specific vendor default or backdoor credential, where a different value would remove the vulnerability; the metadata should say so (for example in `<hint>` or `<solution>`).
 
 ### R8 — Manifest/metadata plumbing consistency
 
@@ -184,8 +200,9 @@ Sanity-check `<default_input>` generator choices:
 ### R9 — Metadata attribute sanity (lower priority)
 
 - `privilege`, `access`, `platform`, `type` are present and consistent with what the module does (e.g. a remotely exploitable service is `access=remote`).
-- `conflict`/`requires` are minimal (conflicts reduce randomisation — flag unnecessary ones).
-- Description, references, and (if real) CVE/CVSS are present.
+- `conflict`/`requires` are minimal (conflicts reduce randomisation — flag unnecessary ones). Also check `requires` names what the Puppet actually uses — e.g. a module requiring `<software_name>apache</software_name>` while its manifests install and configure nginx is inconsistent.
+- Description, references, and (if real) CVE/CVSS are present. `<cve>` values must not have trailing/leading whitespace (it breaks the XSD pattern).
+- **Metadata can be copy-paste boilerplate from another module — don't trust it at face value.** Check `<msf_module>`, `software_name`, `hint`, `solution` and reference URLs actually describe *this* module's software. A real example (PR #257 "librenms") declared LibreNMS CVEs but its `<msf_module>` was `exploit/linux/http/bludit_upload_images_exec` and its software_name/hints all said "bludit" — left over from a bludit module and never updated, which would misdirect anyone trusting it. Cross-check the msf module/software name against the package or archive the Puppet installs.
 
 ## Output format
 
@@ -196,7 +213,7 @@ Report as a grouped list, most severe first. Use this shape:
 Severity guide:
 
 - **High**: a declared payload never reaches the attacker (R3/R4), the solution reachable pre-attack or the pre-leak clue unreachable (R4), credentials that don't match the live config or aren't obtainable by the intended method (R4b), a read fact with no default that isn't an intentional exception (R1), resource clashes (R5).
-- **Medium**: dead defaults/facts (R2/R6), wrong generator (R7), plumbing gaps (R8).
+- **Medium**: dead defaults/facts (R2/R6), wrong generator or a hard-coded weak password (R7), plumbing gaps (R8).
 - **Low**: metadata attribute polish (R9).
 
 End with an explicit walkthrough of the attack path and a verdict:
@@ -212,7 +229,7 @@ Verdict: does the challenge actually hand the pen tester its pre-leak clues *bef
 Static review catches declaration/consistency bugs, but not "does it actually
 provision and start on a current base". After reviewing, verify the module on a
 freshly built VM with the **`secgen-test-pipeline`** skill (build a minimal
-`scenarios/tests/` scenario, `scripts/secgen-run`, then `scripts/secgen-test-run`, testing over
+`scenarios/tests/` scenario, `scripts/secgen-dev-run`, then `scripts/secgen-test-run`, testing over
 the Proxmox guest agent). If the module has no `secgen_test/`, that skill covers
 writing one. Real builds surface things review can't — e.g. proftpd passed review
 but failed to start on Debian 12 on a removed config directive.

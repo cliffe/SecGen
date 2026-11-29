@@ -14,7 +14,7 @@ Virtual machines for the Break Escape SAFETYNET mission 8 narrative experience. 
 ## Included Systems
 
 **safetynet_gitlist_server** (172.16.0.2)
-- Debian 12 desktop system
+- Debian 10 desktop system
 - Hosts SAFETYNET's internal GitList repository browser, vulnerable to an argument-injection remote-code-execution flaw that requires no authentication (GitList 0.4.0, CVE-2018-1000533)
 - Contains the mole's operations account, credentials committed into repository history, encrypted ENTROPY correspondence staged in a home directory, and a root-level cache of The Architect's authorisation confirming the Portland deployment database exfiltration
 - Intelligence: the exposed repository (recon), the stashed credentials, the ENTROPY correspondence, and The Architect's signed authorisation with a casualty acknowledgement
@@ -125,7 +125,7 @@ These VMs are provisioned by the Break Escape game engine via SecGen integration
 
   <system>
     <system_name>safetynet_gitlist_server</system_name>
-    <base distro="Debian 12" type="desktop" name="KDE"/>
+    <base distro="Debian 10" type="desktop" name="KDE"/>
 
     <input into_datastore="organisation">
       <encoder type="line_selector">
@@ -149,26 +149,121 @@ These VMs are provisioned by the Break Escape game engine via SecGen integration
 
     <!-- GitList 0.4.0 argument-injection RCE (CVE-2018-1000533): no credentials
          required. Exposes the repository (recon) and the credentials the mole
-         committed into history. -->
+         committed into history then scrubbed. -->
     <vulnerability module_path=".*/gitlist_040">
-      <!-- Flag order is document order: the recon (pre_leak) input is written first so it numbers
-           before the credentials flag. Within-module order needs a build to confirm. -->
-      <!-- flag1: REPOSITORY EXPOSURE (recon) - the exploit reads config outside the
-           web root, exposing SAFETYNET's own repo setup and the ops-account username -->
-      <input into="strings_to_pre_leak">
-        <value>SAFETYNET INTERNAL SOURCE -- ops-config committed in error
-Repo: internal/mission-tooling  (GitList browser exposed, no auth required)
-Note in commit message: "temp creds for the planning sync job, will rotate"  -- never rotated
-Service account (ops):</value>
-        <datastore access_json="['manager']['username']">organisation</datastore>
-        <generator type="flag_generator"/>
+      <!-- Flag order is document order: the recon (pre_leak) flag is written first so it
+           numbers before the credentials flag. Within-module order needs a build to confirm. -->
+
+      <!-- Immersion: make the box read as SAFETYNET's own internal source server, not a
+           generic lab box. The repository is the mission-tooling repo the README names,
+           and every commit is authored by the ops service account the mole worked
+           through (svc-planning), so `git log` and GitList's commit view reinforce
+           "my account, my terminal, my mail" (R22) instead of showing a stock
+           "gitlist <git@list.com>" identity. Cosmetic only: the unauthenticated RCE
+           enumerates whatever repository exists, so the kill chain is unchanged. The
+           m08 solve fetches this repo name and digs its on-disk history. -->
+      <input into="repo_name">
+        <value>mission-tooling</value>
       </input>
-      <!-- flag2: STASHED CREDENTIALS - the mole's password, committed and never scrubbed -->
-      <input into="strings_to_leak">
-        <value>Password</value>
+      <input into="commit_author_name">
+        <value>svc-planning</value>
+      </input>
+      <input into="commit_author_email">
+        <value>svc-planning@safetynet.internal</value>
+      </input>
+
+      <!-- The repo's "real" files, committed in the initial commit and browsable in
+           GitList. README.md carries the recon flag; the python stub and the example
+           env file make the repo read as a used project and point at planning_sync.env,
+           where the real credential was committed and later scrubbed (deleted history). -->
+      <input into="pre_leaked_filenames">
+        <value>README.md</value>
+      </input>
+      <input into="pre_leaked_filenames">
+        <value>planning_sync.py</value>
+      </input>
+      <input into="pre_leaked_filenames">
+        <value>planning_sync.env.example</value>
+      </input>
+
+      <!-- flag1: REPOSITORY EXPOSURE (recon) - browsing the exposed repo discloses the
+           ops account and the fact that a credential was committed and never rotated. -->
+      <input into="strings_to_pre_leak">
+        <!-- R22: one account across all three surfaces. The committed service account
+             is svc-planning (the "planning sync job" in the commit message); the same
+             name owns the leaked login (flag 3) and appears in the root access log
+             (flag 4), so the box backs Nightshade's "my account, my terminal, my mail". -->
+        <!-- One string per file: leak_files pairs strings_to_pre_leak with
+             pre_leaked_filenames by position, so the text and its flag are
+             concatenated into README.md rather than spilling the flag into
+             planning_sync.py (see cbb180dbb). All three strings_to_pre_leak go
+             through an encoder: encoder output resolves after plain values, so
+             mixing the two would put the files out of document order. -->
+        <encoder module_path="modules/encoders/selector/concatenate">
+          <input into="strings_to_encode">
+            <value>SAFETYNET INTERNAL SOURCE -- mission-tooling
+Repo: internal/mission-tooling  (GitList browser exposed, no auth required)
+The planning sync job authenticates as the ops service account: svc-planning
+Its credential was committed to planning_sync.env for "testing" and later removed --
+check the history, it was never actually rotated.</value>
+            <generator type="flag_generator"/>
+          </input>
+        </encoder>
+      </input>
+      <input into="strings_to_pre_leak">
+        <encoder module_path="modules/encoders/selector/concatenate">
+          <input into="strings_to_encode">
+            <value>#!/usr/bin/env python3
+# planning sync job -- pushes mission planning artefacts to the ops share.
+# Reads SYNC_USER / SYNC_PASSWORD from planning_sync.env (see planning_sync.env.example).
+import os
+
+def main():
+    user = os.environ.get("SYNC_USER", "svc-planning")
+    # TODO: rotate the service credential before go-live
+    print("[planning-sync] starting sync as %s" % user)
+
+if __name__ == "__main__":
+    main()</value>
+          </input>
+        </encoder>
+      </input>
+      <input into="strings_to_pre_leak">
+        <encoder module_path="modules/encoders/selector/concatenate">
+          <input into="strings_to_encode">
+            <value># Copy to planning_sync.env and fill in. Do NOT commit the real file.
+SYNC_USER=svc-planning
+SYNC_PASSWORD=changeme</value>
+          </input>
+        </encoder>
+      </input>
+
+      <!-- flag2: STASHED CREDENTIALS - the mole's password, committed into
+           planning_sync.env then removed in a later commit. Gone from the working
+           tree and GitList's file browser; recoverable only by digging git history
+           (git log / git show). Same document slot as the old strings_to_leak flag,
+           so it still numbers second. -->
+      <input into="strings_to_leak_in_history">
+        <value>SYNC_PASSWORD=</value>
         <datastore>password</datastore>
         <generator type="flag_generator"/>
       </input>
+      <input into="history_leaked_filenames">
+        <value>planning_sync.env</value>
+      </input>
+      <input into="history_commit_message">
+        <value>add planning sync service credentials (temporary, rotate before go-live)</value>
+      </input>
+      <input into="history_removal_commit_message">
+        <value>remove committed credentials from planning_sync.env</value>
+      </input>
+
+      <!-- Suppress the old loose /home/git flag file: the credential now lives in
+           deleted history, not in a loose file. Blank -> the module skips that leak. -->
+      <input into="strings_to_leak">
+        <value/>
+      </input>
+
       <input into="organisation">
         <datastore>organisation</datastore>
       </input>
@@ -180,7 +275,9 @@ Service account (ops):</value>
       <input into="accounts">
         <generator type="account">
           <input into="username">
-            <datastore access_json="['manager']['username']">organisation</datastore>
+            <!-- R22: fixed to svc-planning so the leaked login, the mail sender and
+                 the root access-log user are one account on the box. -->
+            <value>svc-planning</value>
           </input>
           <input into="password">
             <datastore>password</datastore>
@@ -189,16 +286,36 @@ Service account (ops):</value>
             <value>false</value>
           </input>
           <input into="leaked_filenames">
-            <value>flag</value> <!-- flag3: USER ACCESS - the ENTROPY correspondence in the mole's home directory -->
+            <!-- flag3: USER ACCESS - the sealed dead drop in the mole's home directory.
+                 The filename carries the ENTROPY alias (deep_state_drop) so the player
+                 matches it to the Director's intercept, which holds the drop's seal. -->
+            <value>deep_state_drop.zip.b64</value>
           </input>
           <input into="strings_to_leak">
-            <!-- flag3: USER ACCESS - decoded ENTROPY correspondence, staged on the box -->
-            <encoder module_path="modules/encoders/selector/concatenate">
-              <input into="strings_to_encode">
-                <value>SAFETYNET INTERNAL -- RECOVERED FROM ~/.local/share/mail/sent
+            <!-- flag3: USER ACCESS - the ENTROPY correspondence, sealed in a password-
+                 protected zip (base64 text at rest). The login (history credential) opens
+                 the home, but the drop stays unreadable without the seal
+                 "candle-in-a-hurricane" (the Director's intercept carries it), so the
+                 game input is genuinely required on every route (user and root).
+                 The zip generator is nested INLINE here (not hoisted into an
+                 into_datastore) so this flag keeps its document-order slot after the
+                 gitlist flags; confirm flag3 is still the home/drop flag after a build. -->
+            <generator type="zip_file_generator">
+              <input into="file_name">
+                <value>package_receipt.txt</value>
+              </input>
+              <input into="password">
+                <!-- fixed; must equal drop_seal in the game (scenario.json.erb) -->
+                <value>candle-in-a-hurricane</value>
+              </input>
+              <input into="strings_to_leak">
+                <!-- decoded ENTROPY correspondence, staged on the box -->
+                <encoder module_path="modules/encoders/selector/concatenate">
+                  <input into="strings_to_encode">
+                    <value>ENTROPY DEAD DROP -- deep_state_drop
 
 To:      architect@entropy.onion
-From:    nightshade_deep_state
+From:    svc-planning  (ENTROPY alias: deep_state_drop)
 Subject: M7 package -- delivered
 
 Package delivered: team assignments, response timeline, and the agent's
@@ -215,18 +332,29 @@ choosing which fire to fight and never noticed the vault open behind them.
 
 Awaiting next tasking.
 -- N (Insider Threat Initiative)</value>
-                <generator type="flag_generator"/>
+                    <generator type="flag_generator"/>
+                  </input>
+                </encoder>
               </input>
-            </encoder>
+            </generator>
           </input>
         </generator>
       </input>
     </utility>
 
-    <!-- Sudo misconfiguration: the ops account may run a package tool as root,
-         which is trivially turned into a root shell. Root holds the access logs
-         and The Architect's authorisation. -->
+    <!-- Sudo misconfiguration scoped to the web service account (www-data): the
+         GitList deploy account was left able to run a package tool as root, which
+         is trivially turned into a root shell. This ties root to the GitList RCE
+         foothold: www-data has no interactive login, so the only way to that
+         account is the unauthenticated RCE. The mole's own ops account
+         (svc-planning) deliberately has NO sudo, so recovering the credential and
+         SSHing in is not enough to reach root; the RCE is required. Root holds the
+         access logs and The Architect's authorisation. -->
     <vulnerability module_path=".*/sudo_root_apt_get">
+      <!-- scope the NOPASSWD apt-get-as-root rule to www-data only (default is ALL) -->
+      <input into="sudo_user">
+        <value>www-data</value>
+      </input>
       <!-- flag4: ROOT - access logs + The Architect's authorisation, the mission's key payload -->
       <input into="strings_to_leak">
         <encoder module_path="modules/encoders/base/base64">
@@ -246,7 +374,7 @@ has ever recorded -- was exfiltrated through a channel Nightshade held open.
 Retain and integrate. Destination: Tomb Gamma.
 
 ACCESS-LOG CORRELATION (recovered from /var/log, root only):
-  user nightshade_ops  T-48h before M7  OPEN mission_planning/m07_operations.enc
+  user svc-planning  T-48h before M7  OPEN mission_planning/pnw_contingency.enc
   duration 00:47:00  source: Cryptography Lab terminal 03
   -- the plan was not read in forty-seven minutes. It was copied.
 

@@ -49,7 +49,7 @@
 
   <system>
     <system_name>system</system_name>
-    <base platform="linux" type="desktop" distro="Stretch"/>
+    <base platform="linux" type="server"/>
 
     <input into_datastore="IP_addresses">
       <network_ip system="system"/>
@@ -192,7 +192,7 @@
           </encoder>
         </input>
         <input into="salt">
-          <generator type="random_number_generator">
+          <generator module_path=".*/random_number">
             <input into="maximum">
               <value>999</value>
             </input>

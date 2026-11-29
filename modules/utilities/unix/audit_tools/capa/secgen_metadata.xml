@@ -1,0 +1,19 @@
+<?xml version="1.0"?>
+<utility xmlns="http://www.github/cliffe/SecGen/utility"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://www.github/cliffe/SecGen/utility">
+  <name>capa</name>
+  <author>Thomas Shaw</author>
+  <module_license>MIT</module_license>
+  <description>Installs Mandiant's capa, which reports what a PE, ELF or .NET executable or a shellcode blob can do (open network connections, encrypt data, persist and so on) by matching its built-in rules, each mapped to MITRE ATT&amp;CK and MBC. Installs the pinned standalone release binary, checked against its SHA-256.</description>
+
+  <type>static_analysis_tools</type>
+  <platform>linux</platform>
+
+  <software_name>capa</software_name>
+  <software_license>Apache v2</software_license>
+
+  <requires>
+    <type>update</type>
+  </requires>
+</utility>

@@ -7,6 +7,7 @@ require_relative 'xml_marker_generator.rb'
 require_relative 'xml_cybok_generator.rb'
 require_relative 'ctfd_generator.rb'
 require 'fileutils'
+require 'ipaddr'
 require 'librarian'
 require 'zip/zip'
 require 'json'
@@ -41,6 +42,42 @@ class ProjectFilesCreator
     @builder_type = @options.has_key?(:esxi_url) ? :vmware_iso : :virtualbox_iso
   end
 
+  # Optionally place the heavy, regenerable puppet/ module tree on a tmpfs
+  # scratch mount (env SECGEN_PUPPET_TMPFS, e.g. /dev/shm/secgen-puppet), while
+  # the project directory and all its records (resolved scenario.xml,
+  # datastores/flags, Vagrantfile, .vagrant VM ids, test_results) stay on the
+  # persistent disk. The per-system module copies are large and fsync-heavy, so
+  # keeping them in RAM avoids stalling a slow or encrypted backing disk. The
+  # puppet tree is reproducible from the records, so losing it on a crash costs
+  # nothing but a rebuild. Inert unless the env var names an existing directory.
+  def setup_puppet_scratch
+    scratch_root = ENV['SECGEN_PUPPET_TMPFS']
+    return if scratch_root.nil? || scratch_root.strip.empty?
+    unless File.directory?(scratch_root)
+      Print.warn "SECGEN_PUPPET_TMPFS=#{scratch_root} is not a directory; puppet/ stays on disk"
+      return
+    end
+    puppet_link = "#{@out_dir}/puppet"
+    # Leave a real (non-symlink) puppet dir alone, e.g. re-provisioning a prior build.
+    return if File.exist?(puppet_link) && !File.symlink?(puppet_link)
+    target = "#{scratch_root}/#{File.basename(@out_dir)}/puppet"
+    FileUtils.mkpath(target)
+    FileUtils.mkpath(@out_dir)
+    FileUtils.rm_f(puppet_link) if File.symlink?(puppet_link)
+    File.symlink(target, puppet_link)
+    # Each secgen_test does `require_relative '../../../../../lib/post_provision_test'`
+    # relative to its location under puppet/. With puppet/ symlinked onto tmpfs,
+    # Ruby resolves that through the symlink to <scratch>/<id>/lib, so expose the
+    # project's real lib/ (populated later in the build) at that path too, or every
+    # test fails to load the harness.
+    lib_link = "#{scratch_root}/#{File.basename(@out_dir)}/lib"
+    FileUtils.rm_f(lib_link) if File.symlink?(lib_link)
+    File.symlink("#{File.expand_path(@out_dir)}/lib", lib_link)
+    Print.std "Puppet scratch on tmpfs: #{puppet_link} -> #{target}"
+  rescue => e
+    Print.warn "Could not set up puppet tmpfs scratch (#{e.message}); puppet/ stays on disk"
+  end
+
 # Generate all relevant files for the project
   def write_files
     # when writing to a project that already contains a project, move everything out the way,
@@ -60,6 +97,7 @@ class ProjectFilesCreator
     end
 
     FileUtils.mkpath "#{@out_dir}" unless File.exist?("#{@out_dir}")
+    setup_puppet_scratch
     FileUtils.mkpath "#{@out_dir}/puppet/" unless File.exist?("#{@out_dir}/puppet/")
     FileUtils.mkpath "#{@out_dir}/environments/production/" unless File.exist?("#{@out_dir}/environments/production/")
 
@@ -225,9 +263,15 @@ class ProjectFilesCreator
     # The password is NOT written here; it is read from ENV at test time.
     if @options[:proxmoxuser] && @options[:proxmoxurl]
       FileUtils.cp("#{ROOT_DIR}/lib/helpers/proxmox_connection.rb", "#{@out_dir}/lib/proxmox_connection.rb")
-      context = { 'url' => @options[:proxmoxurl], 'user' => @options[:proxmoxuser] }
-      write_data_to_file(JSON.pretty_generate(context), "#{@out_dir}/proxmox_test_context.json")
-      Print.std "Wrote Proxmox test context (credentials excluded)"
+      context = {
+        'url' => @options[:proxmoxurl],
+        'user' => @options[:proxmoxuser],
+        # Per-system facts tests need without reaching back into the SecGen
+        # checkout (e.g. which VM is the attacker — base <type>attack</type>).
+        'systems' => @systems.map { |system| system_test_context(system) }
+      }
+      write_data_to_file(JSON.pretty_generate(context), "#{@out_dir}/test_context.json")
+      Print.std "Wrote test context (credentials excluded)"
     end
 
     # For KubeVirt builds the provider drives the build itself (KubeVirt has no maintained
@@ -259,6 +303,40 @@ class ProjectFilesCreator
       Print.err "Error writing file: #{e.message}"
       abort
     end
+  end
+
+  # Non-secret per-system facts for test_context.json: the system name, its base
+  # module path, and the base's <type> tags (e.g. 'attack' for a Kali box), read
+  # from the base metadata here at build time so a secgen_test doesn't have to
+  # reach back into the checkout.
+  def system_test_context(system)
+    base = system.module_selections.find { |m| m.module_type == 'base' }
+    base_path = base&.module_path
+    { 'name' => system.name,
+      'base' => base_path,
+      'base_types' => base_path ? base_type_tags(base_path) : [],
+      'proxmox_vm_config' => proxmox_vm_config(system) }
+  end
+
+  # VM settings requested by the system's modules (<proxmox_cpu>, <proxmox_cores>),
+  # keyed by Proxmox config option. Applied in post-build.
+  def proxmox_vm_config(system)
+    system.module_selections.each_with_object({}) do |mod, config|
+      %w[cpu cores].each do |option|
+        value = mod.attributes["proxmox_#{option}"]&.first
+        config[option] = value.strip if value
+      end
+    end
+  end
+
+  # The <type> values declared in a base module's secgen_metadata.xml.
+  def base_type_tags(base_module_path)
+    meta = "#{ROOT_DIR}/#{base_module_path}/secgen_metadata.xml"
+    return [] unless File.exist?(meta)
+    Nokogiri::XML(File.read(meta)).remove_namespaces!.xpath('//type').map { |n| n.text.strip }
+  rescue StandardError => e
+    Print.verbose "Could not read base types from #{base_module_path}: #{e.message}"
+    []
   end
 
 # @param [Object] template erb path
@@ -355,6 +433,7 @@ class ProjectFilesCreator
 
 # Determine how much memory the system requires for Vagrantfile
   def resolve_memory(system)
+    validate_memory_cap(system)
     if @options.has_key? :memory_per_vm
       memory = @options[:memory_per_vm]
     elsif @options.has_key? :total_memory
@@ -370,12 +449,39 @@ class ProjectFilesCreator
       memory = '1024'
     end
 
-    system.module_selections.each do |mod|
-      if mod.module_path_name.include? "elasticsearch"
-        memory = '8192'
-      end
+    resolved = [memory.to_i, memory_required(system)].max
+    resolved = [resolved, system.memory_cap].min if system.memory_cap
+    resolved.to_s
+  end
+
+  # Proxmox memory for a system. A scenario <memory_cap> (MB) lowers the VM below
+  # the usual 4096 floor (e.g. for a fast, low-smear RAM capture); otherwise the
+  # floor, raised by any module's <memory_required>.
+  def proxmox_memory(system)
+    validate_memory_cap(system)
+    if system.memory_cap
+      [4096, system.memory_cap].min
+    else
+      [4096, memory_required(system)].max
     end
-    memory
+  end
+
+  # A system cannot both cap its memory and host a module that demands a minimum:
+  # the two intents contradict, so fail the build rather than silently pick one.
+  def validate_memory_cap(system)
+    return unless system.memory_cap
+    req = memory_required(system)
+    if req > 0
+      Print.err "Scenario error: system '#{system.name}' sets <memory_cap> " \
+                "(#{system.memory_cap} MB) but a selected module declares " \
+                "<memory_required> (#{req} MB). Remove the cap or the module."
+      abort
+    end
+  end
+
+  # The largest <memory_required> (MB) among the system's modules; 0 if none declare it.
+  def memory_required(system)
+    system.module_selections.map { |mod| mod.attributes['memory_required']&.first.to_i }.max.to_i
   end
 
   def desktop_base?(system)

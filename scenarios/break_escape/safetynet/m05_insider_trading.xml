@@ -14,7 +14,7 @@ Virtual machines for the Break Escape SAFETYNET mission 5 narrative experience. 
 ## Included Systems
 
 **qdc_research_server** (172.16.0.2)
-- Debian 12 desktop system
+- Debian 10 desktop system
 - Hosts QDC's Bludit-based research portal, with a mismanaged admin account and a vulnerable authenticated image-upload path
 - Contains a manager account used as the insider's exfiltration staging point, and a root-level cache of the operation's authorisation paperwork
 - Intelligence: leaked admin credentials, a manager-level data package manifest, and The Architect's signed deployment authorisation with a casualty projection
@@ -123,43 +123,48 @@ These VMs are provisioned by the Break Escape game engine via SecGen integration
 
   <system>
     <system_name>qdc_research_server</system_name>
-    <base distro="Debian 12" type="desktop" name="KDE"/>
+    <base distro="Debian 10" type="desktop" name="KDE"/>
 
+    <!-- Immersion: the research portal must read as Quantum Dynamics Corporation, the
+         Home Office quantum-crypto contractor near Cambridge the player is sent into,
+         not a random generated business. This single organisation datastore drives the
+         Bludit site title/slogan/about/what-we-do/contact pages. Public-facing copy
+         only - Project Heisenberg stays RESTRICTED and is never named here; it surfaces
+         only in the staged manifest and the Architect's authorisation after exploitation.
+         The public portal contact is Owen Gallagher (IT), the same on-call admin whose
+         rushed handover note leaks the login. No flag change. -->
     <input into_datastore="organisation">
-      <encoder type="line_selector">
-        <input into="file_path">
-          <value>lib/resources/structured_content/organisations/json_organisations</value>
-        </input>
-      </encoder>
-    </input>
-
-    <!-- bludit requires a password >= 6 characters long -->
-    <input into_datastore="password">
-        <generator type="random_sanitised_word">
-        <input into="wordlist">
-          <value>wordlist</value>
-        </input>
-        <input into="min_length">
-          <value>6</value>
-        </input>
-      </generator>
+      <value>{"business_name":"Quantum Dynamics Corporation","business_motto":"Securing tomorrow's communications, today.","business_address":"Unit 7, Cambridge Science Park, Milton Road, Cambridge, CB4 0FX","domain":"quantumdynamics.co.uk","office_telephone":"01223 740 900","office_email":"research-portal@quantumdynamics.co.uk","industry":"Applied Cryptographic Research","manager":{"name":"Owen Gallagher","address":"Unit 7, Cambridge Science Park, Milton Road, Cambridge, CB4 0FX","phone_number":"01223 740 904","email_address":"o.gallagher@quantumdynamics.co.uk","username":"o_gallagher","password":""},"employees":[],"product_name":"Post-quantum key management","intro_paragraph":["Quantum Dynamics Corporation is a research contractor to UK government and critical national infrastructure, specialising in post-quantum (quantum-safe) cryptography and key management.","This portal hosts internal research notes and handover documentation for the engineering team. Access is restricted to QDC staff and cleared partners. Material on this system may be classified -- do not remove, forward or discuss it outside QDC."]}</value>
     </input>
 
     <vulnerability module_path=".*/bludit_upload_images_exec">
-      <!-- Flag order is document order: the recon (pre_leak) input is written first so it numbers
-           before the RCE flag. Within-module order needs a build to confirm. -->
+      <!-- Flag order is document order, and that order is build-stable (NOT build-dependent).
+           SecGen's scenario reader inserts each input generator immediately before the module it
+           feeds, and keeps two generators on the SAME module in their XML order
+           (lib/readers/system_reader.rb: the insert-before-target loop), so strings_to_pre_leak
+           (recon) always numbers before strings_to_leak (RCE), and this module (positioned first)
+           always numbers before parameterised_accounts (manifest) and sudo_root_less (root).
+           This gives the flag_hints.xml challenge order:
+           flag_1 = recon note, flag_2 = RCE, flag_3 = staging manifest, flag_4 = root.
+           NOTE: this SecGen document order is stable; the game numbering that rode on the
+           Hacktivity flag ingest row order was NOT, and on some sets reversed the story
+           meaning (see Hacktivity tmp/playtest/handover_m05_flagorder2.md). That is fixed on
+           the game side by numbering flags by their recorded document position (Flag#position),
+           so flag_1..flag_4 again mean recon, RCE, manifest, root. KEEP the pre_leak input
+           above strings_to_leak and KEEP this module above the two modules below so the
+           document order itself stays correct. -->
       <!-- flag1: RECON - sloppy QDC handover note exposing the Bludit admin credentials -->
       <input into="strings_to_pre_leak">
         <value>QDC RESEARCH PORTAL -- HANDOVER NOTE
 From: IT Support (temp cover, night shift)
 To: Next on-call
 
-Sorry, rushed this. Portal login still on defaults from the migration,
+Sorry, rushed this. Portal login is still on the migration default,
 nobody's rotated it. Ticket open for months, keeps getting deprioritised.
 
-Creds:</value>
-        <datastore access_json="['manager']['username']">organisation</datastore>
-        <datastore>password</datastore>
+Not putting the login on a web server, I'm not daft. It's on the card
+in the IT on-call lockbox in the server room. Code's Owen's badge
+number, same as everything else round here.</value>
         <generator type="flag_generator"/>
       </input>
       <input into="strings_to_leak">
@@ -170,10 +175,10 @@ Creds:</value>
         <datastore>organisation</datastore>
       </input>
       <input into="known_username">
-        <datastore access_json="['manager']['username']">organisation</datastore>
+        <value>portaladmin</value>
       </input>
       <input into="known_password">
-        <datastore>password</datastore>
+        <value>QdcPortal2024</value>
       </input>
     </vulnerability>
 
@@ -183,10 +188,10 @@ Creds:</value>
       <input into="accounts">
         <generator type="account">
           <input into="username">
-            <datastore access_json="['manager']['username']">organisation</datastore>
+            <value>portaladmin</value>
           </input>
           <input into="password">
-            <datastore>password</datastore>
+            <value>QdcPortal2024</value>
           </input>
           <input into="super_user">
             <value>false</value>
@@ -200,7 +205,7 @@ Creds:</value>
               <input into="strings_to_encode">
                 <value>QUANTUM DYNAMICS CORPORATION -- INTERNAL RESEARCH SHARE
 DATA PACKAGE MANIFEST
-Staged by: D. Torres (Cryptography Lead)
+Staged by: badge #4471
 Classification: PROJECT HEISENBERG -- RESTRICTED
 
 Package contents staged for external transfer:
@@ -220,12 +225,13 @@ Package contents staged for external transfer:
 Transfer method: staged locally, then pushed via encrypted channel to
 external contact "The Recruiter" (TalentStack Executive Recruiting -- cover entity).
 
-Torres's own notes, found alongside the manifest:
+The owner's own notes, found alongside the manifest:
 
-"Elena's bills are $380,000 and climbing. The insurer won't cover the
-trial. Two kids. I keep telling myself this is a one-time thing, that
-nobody gets hurt, that it's just data. I don't fully believe that
-anymore. Sofia is eleven. Miguel is eight. I don't know how to stop."
+"My wife's treatment has left us with debt we can't clear, and it keeps
+climbing. The insurer won't cover the trial. The kids. I keep telling
+myself this is a one-time thing, that nobody gets hurt, that it's just
+data. I don't fully believe that anymore. They're too young to understand
+any of this. I don't know how to stop."
 
 -- staged for pickup, do not disturb</value>
                 <generator type="flag_generator"/>
@@ -246,7 +252,7 @@ Classification: ENTROPY EYES ONLY -- INSIDER THREAT INITIATIVE
 
 Subject: Quantum-safe key material, National Emergency-Services
 Dispatch Network (999 call routing) rollout schedule
-Source: D. Torres, Cryptography Lead, Quantum Dynamics Corporation (recruited asset)
+Source: insider, badge #4471, Quantum Dynamics Corporation (recruited asset)
 Handler: The Recruiter (cover: TalentStack Executive Recruiting)
 
 DISPOSITION: This capability is not for resale. ENTROPY retains and
@@ -254,14 +260,13 @@ integrates directly. No foreign buyer has been, or will be, offered
 this package.
 
 RECRUITER'S ASSESSMENT OF SOURCE:
-Torres was identified via financial distress screening. Wife's
-medical debt ($380,000, non-negotiable, insurer denied trial coverage)
-made him a high-probability convert. Two dependents (ages 11 and 8)
-increase compliance and reduce flight risk. Our operating philosophy
-holds: every person has a price. Torres's was cheaper than most --
-debt relief and a standing consultancy retainer. He is a line item,
-not a partner. Expect him to be unusable within 18 months; plan
-disposal accordingly.
+The asset was identified via financial distress screening. Serious
+medical debt (insurer denied trial coverage) made the asset a
+high-probability convert. Dependants increase compliance and reduce
+flight risk. Our operating philosophy holds: every person has a price.
+The asset's price was cheaper than most -- debt relief and a standing
+consultancy retainer. The asset is a line item, not a partner. Expect
+the asset to be unusable within 18 months; plan disposal accordingly.
 
 OPERATIONAL IMPACT -- CASUALTY PROJECTION:
 Deployment of the compromised key material during the scheduled
@@ -285,32 +290,6 @@ AUTHORISATION: Proceed with acquisition and integration as staged.
             <generator type="flag_generator"/>
           </input>
         </encoder>
-      </input>
-      <input into="strings_to_pre_leak">
-        <generator type="flag_generator"/>
-      </input>
-    </vulnerability>
-
-    <!-- Bonus flag, declared after the four primary flags so numbering is undisturbed -->
-    <vulnerability type="zip_file">
-      <input into="base64_file">
-        <generator type="zip_file_generator">
-          <input into="password">
-            <datastore access_json="['manager']['name']">organisation</datastore>
-          </input>
-          <input into="strings_to_leak">
-            <generator type="flag_generator"/>
-            <value>
-              Congratulations, you have cracked the protected archive. Bonus flag for your troubles.
-            </value>
-          </input>
-        </generator>
-      </input>
-      <input into="leaked_filename">
-        <value>heisenberg_backup.zip</value>
-      </input>
-      <input into="storage_directory">
-        <value>/root</value>
       </input>
     </vulnerability>
 

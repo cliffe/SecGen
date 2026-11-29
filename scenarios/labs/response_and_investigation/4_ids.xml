@@ -253,6 +253,8 @@
     </build>
   </system>
 
+  <!-- system_name must be 'ids_monitor': mirror_traffic_to_ids_iptables secgen_test
+       cross-VM checks (Snort installed, TEE target IP match) rely on this name. -->
   <system>
     <system_name>ids_monitor</system_name>
     <base distro="Debian 10" type="desktop" name="KDE"/>
@@ -379,6 +381,12 @@
             <datastore access="3">IP_addresses</datastore>
           </input>
         </generator>
+      </input>
+    </utility>
+
+    <utility module_path=".*/mirror_traffic_to_ids_iptables">
+      <input into="ids_IP_address">
+        <datastore access="1">IP_addresses</datastore>
       </input>
     </utility>
 

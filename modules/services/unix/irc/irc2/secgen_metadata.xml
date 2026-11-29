@@ -3,21 +3,31 @@
 <service xmlns="http://www.github/cliffe/SecGen/service"
          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
          xsi:schemaLocation="http://www.github/cliffe/SecGen/service">
-  <name>IRC Server (ngircd)</name>
+  <name>IRC Server ircd-irc2</name>
   <author>Z. Cliffe Schreuders</author>
   <module_license>MIT</module_license>
-  <description>A lightweight Internet Relay Chat server using ngircd.
+  <description>This is the original Internet Relay Chat (IRC) daemon, allowing interactive character based communication between people connected to this server with IRC clients.
   </description>
 
   <type>ircd</type>
   <platform>linux</platform>
 
+  <read_fact>motd</read_fact>
+
+  <default_input into="motd">
+    <value>Welcome! :)</value>
+  </default_input>
+
   <!--optional details-->
-  <software_name>ngircd</software_name>
-  <software_license>GPL-2+</software_license>
+  <software_name>ircd-irc2</software_name>
+  <software_license>MIT</software_license>
 
   <conflict>
     <type>ircd</type>
+  </conflict>
+  <conflict>
+    <!-- install stalls and times out on Stretch -->
+    <name>.*Debian.*Stretch.*</name>
   </conflict>
   <requires>
     <type>update</type>

@@ -5,6 +5,10 @@ description: Write, modify, and debug the Puppet code inside SecGen modules (mod
 
 # SecGen Puppet
 
+> **Paths** in this skill are relative to the SecGen repository root (or your
+> worktree of it). If your session runs from a parent directory holding several
+> repos, prefix them with the SecGen checkout, e.g. `SecGen/scripts/secgen-dev-run`.
+
 How to write the Puppet side of a SecGen module so that it provisions cleanly on the current bases. This skill is about **authoring and debugging manifests**. For checking that `secgen_metadata.xml` and the manifests agree (read_facts, default_inputs, leaks reaching the attacker) use `review-secgen-module`; for cross-module wiring use `review-secgen-scenario`.
 
 Everything below is derived from the current tree (~430 modules, ~1550 `.pp` files). Counts in brackets are "number of `.pp` files using this", to show what is idiomatic.
@@ -13,7 +17,7 @@ Everything below is derived from the current tree (~430 modules, ~1550 `.pp` fil
 
 - **Puppetfile per system** (`lib/templates/Puppetfile.erb`): contains only `secgen_functions` (from `modules/build/puppet/secgen_functions`), **the modules selected for that system**, and `puppetlabs-stdlib` from the Forge (latest compatible). librarian-puppet installs them into `projects/<proj>/puppet/<system>/modules/`.
   - Consequence: `puppet:///modules/<other_module>/...` and `include other_module::x` only work if `<other_module>` is also selected. Do not reach into another module's `files/`; vendor a copy (e.g. `reversing_tools/files/upx` is a copy of `coconut/files/upx`) or declare it in `<requires>`.
-  - Third-party Puppet modules are themselves SecGen utilities pulled in via `<requires>`: `utilities/unix/puppet_module/{cron_legacy,cron_new,sudo,host,wordpress}`, `utilities/unix/system/accounts_{legacy,newer}` (the `accounts` module), `.*apache.*compatible.*`, `.*mysql.*compatible.*`, etc. stdlib is always there; `apt` and `translate` live in `modules/build/puppet/`.
+  - Third-party Puppet modules are themselves SecGen utilities pulled in via `<requires>`: `utilities/unix/puppet_module/{cron_legacy,cron_new,sudo,host,wordpress}`, `utilities/unix/system/accounts_newer` (the `accounts` module), Apache and MySQL (`<software_name>apache</software_name>` / `mysql`, which picks `services/unix/http/apache` or `database/mysql` on Debian and the `*_kali_compatible` ones on Kali), etc. stdlib is always there; `apt` and `translate` live in `modules/build/puppet/`.
 - **One `vagrant provision "puppet"` run per module** (`lib/templates/Vagrantfile.erb`), in module selection order (`<requires>` deps come first; most modules require `<type>update</type>`, i.e. `unix_update` running `apt-get update`).
   - `manifests_path` = the module dir, `manifest_file` = **`<module_dir_name>.pp`**. That top-level file is the entry point, not `manifests/init.pp`.
   - Each module is a separate catalog: resource titles only need to be unique **within one module's run**, but within that run they must be unique even across defines (see `create_directory` below).
@@ -35,6 +39,32 @@ modules/utilities/unix/audit_tools/reversing_tools/
 ```
 
 Entry point first lines across modules: `include X::install` [117], `require X::init` [21], `include X::config` [19], `require X::install` / `contain X::install` [6 each]. Manifest names: `install.pp` [165], `config.pp` [71], `init.pp` [64], `service.pp` [48]. Follow `install` -> `config` -> `service`; when config depends on install, use `require`/`->` rather than relying on include order.
+
+## Naming and comments
+
+**Name the module after its Metasploit module.** When the vuln (or service) has
+an MSF module, the directory takes that module's own name, not a shortened one:
+`exploit/linux/http/gravcms_exec` -> `.../webapp/gravcms_exec`, not `gravcms`.
+Keep the metadata `<msf_module>`, the `secgen_test` class/filename, and the
+scenario's `module_path` selector on that same name. The selector is matched
+anchored (`^...$`), so `.*/gravcms` will **not** select `gravcms_exec` and the
+scenario silently fails to resolve. With no MSF module, name it for what it is.
+
+**Comment the code, not the lab.** A comment says what this manifest does and
+why it does it that way — the repo a package comes from, why an `exec` is
+guarded or ordered, a base-specific package quirk. Keep out:
+
+- the scenario or vulnerability the module happens to serve. A `php7` utility
+  installs PHP 7.4 for anything that wants it; it must not mention GravCMS, a
+  CVE, or "the critical fix for the exploit". Describe the behaviour, not the
+  caller — the same goes for a helper you add to `PostProvisionTest`.
+- changelog and war-story prose: "NOTE (resolved): ... used to die before ...",
+  residual-risk essays, "verified PASS on <date>". That history belongs in the
+  commit message, not the source.
+- anything that merely restates the line below it.
+
+A class header is one or two lines on what the class installs or configures. If
+a comment runs longer than the code it explains, cut it back.
 
 ## Reading SecGen inputs
 
@@ -77,7 +107,6 @@ Source: `modules/build/puppet/secgen_functions/` (the copy in `modules/code_exam
 | `leak_data` [3] | Leak base64 `secgen_leaked_data` JSON blobs (binary files, subdirs) | `data_to_leak`, `storage_directory`, `owner/group/mode`, `leaked_from` | Fails if an element is not `secgen_leaked_data` JSON. Uses `create_directory` with unique `res`. |
 | `install_setgid_binary` [6] | CTF: setgid binary + flag in `/home/<user>/<challenge>/` | `challenge_name`, `source_module_name`, `group`, `account` (parsed hash), `flag`, `flag_name`, `binary_path` | Without `binary_path` it calls `compile_binary_module` passing `gcc_params`, **which that define does not declare** -> "Invalid parameter gcc_params" (hit by `simple_bof`). Pass a precompiled `binary_path` (as `metactf` does) or fix the define. |
 | `install_setuid_root_binary` [4] | CTF: compile module's `files/` with `make`, install 4755 root | `challenge_name`, `source_module_name`, `account`, `flag`, `flag_name` | Module `files/` must contain a Makefile producing `<challenge_name>`. Calls `create_directory` without `res` - only one per run. |
-| `install_setgid_script` [2] | CTF: setgid script + flag, optional xinetd port | `script_name`, `script_data`, `group`/`account`/`flag`/`port` (as **arrays**) | Takes raw array params (`$account[0]` is JSON). Requires xinetd + accounts modules selected. Calls `create_directory` without `res`. |
 | `compile_binary_module` [3] | Copy module `files/` to a dir and run `make` | `source_module_name`, `binary_directory`, `challenge_name` | No `gcc_params` - put flags in the Makefile. |
 
 ## Installing software
@@ -136,7 +165,7 @@ exec { 'clone theZoo':
 
 - **Puppet does not create parent directories.** `file { '/a/b/c/x': ensure => file }` fails ("Could not set 'file' on ensure: No such file or directory") unless `/a/b/c` exists or is managed. Options:
   1. Install into a directory that always exists (`/usr/local/bin`, `/opt`, `/etc`, `/home/<user>` after the user exists).
-  2. `::secgen_functions::create_directory { "create_$dir": res => "create_$dir", path => $dir, notify => File["$dir/x"] }` (pasted pattern from `install_setgid_script`).
+  2. `::secgen_functions::create_directory { "create_$dir": res => "create_$dir", path => $dir, notify => File["$dir/x"] }`.
   3. Declare every level explicitly as an array (autorequire then orders them): `file { ["/home/$u/", "/home/$u/.config/", "/home/$u/.config/autostart/"]: ensure => directory, owner => $u, group => $u }` (from `kde_minimal`).
 - Per-user files: set `owner`/`group` to the user and make sure the account exists first (`require` the account resource, or depend on `parameterised_accounts`/`accounts` via `<requires>`).
 - Templates: `content => template('<module>/<file>.erb')` [301] - variables in scope are available as `@var`.
@@ -152,8 +181,8 @@ exec { 'clone theZoo':
 ## Debugging a provisioning failure
 
 1. Find the failing module in the Vagrant output: each run is labelled by `module_path_name` (path with `/` -> `_`).
-2. Generated project: `projects/SecGen<timestamp>/puppet/<system>/modules/` holds the exact modules + `secgen_functions/files/json_inputs/<module>_*` (base64 JSON - decode it to see the inputs the module received).
-3. Iterate without regenerating: `ruby secgen.rb --project projects/SecGen... build-vms` rebuilds VMs from an existing project, so you can edit the copied manifests under `projects/.../puppet/<system>/modules/` and retry (copy fixes back to `modules/` afterwards). On a running VM, `vagrant provision` from the project dir re-runs all module provisioners.
+2. Generated project (under `$SECGEN_OUTPUT_DIR` when set, else the checkout): `projects/SecGen<timestamp>/puppet/<system>/modules/` holds the exact modules + `secgen_functions/files/json_inputs/<module>_*` (base64 JSON - decode it to see the inputs the module received).
+3. Iterate without regenerating: `ruby secgen.rb --project "${SECGEN_OUTPUT_DIR:-.}"/projects/SecGen... build-vms` rebuilds VMs from an existing project, so you can edit the copied manifests under `projects/.../puppet/<system>/modules/` and retry (copy fixes back to `modules/` afterwards). On a running VM, `vagrant provision` from the project dir re-runs all module provisioners.
 4. Syntax check locally if Puppet is installed: `puppet parser validate manifests/*.pp`.
 5. Common messages:
    - `Could not set 'file' on ensure: No such file or directory` -> missing parent dir (see above).
@@ -163,9 +192,47 @@ exec { 'clone theZoo':
    - `Could not retrieve information from environment production source(s) puppet:///modules/<m>/<f>` -> file missing from `<m>/files/`, or `<m>` not selected for the system.
    - `Unable to locate package` -> package gone on this release; branch on `$operatingsystemrelease` or bundle it.
    - `externally-managed-environment` -> pip on Debian 12; use a venv.
+   - HTTP on `/` returns 200 but the wrong content (e.g. Apache's default page instead of the app) even though files are installed correctly -> **vhost priority conflict** with the required Apache module. That dependency registers its own default vhost at `priority => '15'`; add `priority => '05'` (or any value below 15) to the module's `apache::vhost` so it takes precedence. See `gitlist_040` for the pattern.
+   - `Unknown resource type: 'cron'` -> `cron` left Puppet core in 6+ (now puppetlabs-cron_core). On a Debian 12 base it isn't loaded. Either `<requires>` the `cron_new`/`cron_legacy` puppet_module utility, or - cleaner for a vuln module composed randomly as an unspecified `<vulnerability/>`, where a required cron variant could clash with another module's - drop a self-contained `/etc/cron.d/<job>` file (`ensure => file`, a `www-data`/user field in the line, trailing newline) and `ensure_packages(['cron'])`.
+   - `Could not find class <name>` (e.g. after `include docker`) -> the manifest `include`s a foreign Puppet class whose utility isn't declared. A vuln/service module that uses another module's class must list it in `<requires>` (e.g. `utilities/unix/container/docker`), or the catalog won't compile. `build-project` catches this with zero VMs.
+
+## Puppet Forge module dependency conflicts
+
+**Symptom:** librarian-puppet fails with `Could not resolve the dependencies` before any VMs are created. The message names a module and a conflicting stdlib (or other dep) version, e.g. `puppetlabs-stdlib (>= 5.0.0, < 9.0.0) required by accounts_newer conflicts with puppetlabs-stdlib (>= 4.6.0 < 5.0.0) from ntp`.
+
+**Do not widen the ceiling in `metadata.json`.** The Puppet code in the module was written against the older API. Widening the range lets librarian pick a newer, incompatible version and the failure shifts to `puppet apply` time — e.g. `Concat::Fragment has no parameter named 'ensure'`, `Unknown function: validate_string`, `params_lookup` not found. These are harder to diagnose and the fix is the same: the module needs replacing.
+
+**Identify what kind of module it is:**
+
+- **Bundled Puppet Forge module** — the directory contains `checksums.json`, `CHANGELOG.md`, and a `metadata.json` whose `"author"` field is a Forge username (e.g. `"puppetlabs"`, `"jfryman"`). This is a full Forge download vendored in-tree. Choose between two fixes; both are routine and need no human sign-off:
+  - **Patch it in place** when the only gap is a missing OS case (e.g. `params.pp` has no branch for Debian 12) or a dependency the module declares but doesn't use. Make the smallest change that works, and keep the rest of the vendored code as released.
+  - **Upgrade it to a newer release of the same Forge module** when its Puppet code no longer works with current stdlib (removed functions such as `validate_string`, changed resource parameters) or the gap is more than a missing case. Steps below.
+
+  Either way, say in the commit which you did and why (e.g. `java: patch bundled puppetlabs-java 6.5.0, add Debian 12 case` or `xinetd: upgrade bundled puppetlabs-xinetd 2.0.0 -> 3.4.0 (stdlib < 5 conflict)`).
+
+  To upgrade:
+  1. List the releases: `https://forgeapi.puppet.com/v3/releases?module=<author>-<name>&sort_by=release_date` (reached through the same proxy as librarian). Pick the newest release whose `metadata.json` dependencies overlap what the other bookworm modules require (e.g. stdlib `>= 5.0.0 < 9.0.0`) and whose Puppet requirement includes 7.
+  2. Download its tarball (`https://forgeapi.puppet.com/v3/files/<author>-<name>-<version>.tar.gz`) to a temp directory outside the repo and unpack it there.
+  3. Replace the vendored files with the release's, **keeping the SecGen files**: `secgen_metadata.xml`, the entry manifest `<dir_name>.pp`, `secgen_test/`, and anything else the Forge tarball doesn't contain (`git diff` after the swap shows them as deleted if you missed one).
+  4. Check the SecGen entry manifest still matches the new release's classes and parameters (renamed or removed parameters are the usual break), and that every dependency in the new `metadata.json` is a module SecGen already bundles.
+  5. Commit with the old and new versions in the message (e.g. `xinetd: upgrade bundled puppetlabs-xinetd 2.0.0 -> 3.4.0 (stdlib < 5 conflict)`), then let the build and test prove it.
+
+  Escalate only if a patch won't do and no release of that module supports current stdlib and Puppet 7, if the newer release needs a Forge dependency SecGen doesn't bundle, or if the only fix is switching to a different Forge module (another author or a fork). Print `ESCALATE: bundled Forge module cannot be upgraded in place — <module-dir> <current-version>: <why>`.
+
+- **SecGen-authored module with its own `metadata.json`** — the module's Puppet code is ours but it declares a dependency ceiling that is now too low. Before touching the ceiling, check whether the module is intentionally for older bases only (e.g. it uses `example42-*` deps that never supported newer stdlib). If so, add a `<conflict>` to `secgen_metadata.xml` to exclude it from bookworm builds — this prevents `accounts_newer` (bookworm-only) from being co-built with it:
+  ```xml
+  <conflict>
+    <module_path>.*bases/.*bookworm.*</module_path>
+  </conflict>
+  ```
+  If the module genuinely should work on bookworm and the Puppet code is safe with the newer dep version (you have verified it doesn't use removed functions), widening is acceptable — but verify first.
+
+Add to the debugging messages (§ above): `Could not resolve the dependencies` → dependency conflict; see this section.
 
 ## Checklist for a new/changed manifest
 
+- [ ] Directory name follows the Metasploit module name where there is one; the metadata `<msf_module>`, the scenario `module_path` selector and the test agree on it.
+- [ ] Comments describe what the code does, not the scenario/CVE it serves; no changelog or residual-risk prose; none merely restate the code.
 - [ ] Entry point `<dir_name>.pp` includes the classes; class names are `<dir_name>::<file>`.
 - [ ] Inputs read via `get_parameters` only if the module has `<read_fact>`s; scalars indexed `[0]`; optional inputs guarded.
 - [ ] Every file's parent directory exists or is created first.
@@ -174,3 +241,4 @@ exec { 'clone theZoo':
 - [ ] No `puppet:///modules/<other>/` unless `<other>` is in `<requires>`.
 - [ ] Titles unique within loops/defines; `create_directory` gets a unique `res`.
 - [ ] Leaks use `leak_files` with a unique `leaked_from`; then run `review-secgen-module`.
+- [ ] If the module requires Apache (`<software_name>apache</software_name>`), the `apache::vhost` has `priority => '05'` (prevents the dependency's own default vhost from taking precedence).

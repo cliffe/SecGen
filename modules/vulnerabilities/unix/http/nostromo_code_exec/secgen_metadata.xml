@@ -8,7 +8,7 @@
   <author>Z. Cliffe Schreuders</author>
   <module_license>MIT</module_license>
   <description>There is a remote command execution vulnerability in
-    Nostromo <= 1.9.6. This issue is caused by a directory traversal
+    Nostromo &lt;= 1.9.6. This issue is caused by a directory traversal
     in the function `http_verify` in nostromo nhttpd allowing an attacker
     to achieve remote code execution via a crafted HTTP request.
 
@@ -52,6 +52,7 @@
   <software_license>GPLv2</software_license>
 
 
+  <msf_module>exploit/multi/http/nostromo_code_exec</msf_module>
   <requires>
     <type>update</type>
   </requires>

@@ -1,3 +1,4 @@
+require 'json'
 require 'rest-client'
 require 'retryable'
 require 'irb'
@@ -77,14 +78,24 @@ module Proxmox
       task_type = /UPID:.*?:.*?:.*?:.*?:(.*)?:.*?:.*?:/.match(task_upid)[1]
       timeout = imgcopy_timeout if task_type == 'imgcopy'
       begin
-        Retryable.retryable(on: Proxmox::ProxmoxTaskNotFinished,
-                  tries: timeout / task_status_check_interval + 1,
-                  sleep: task_status_check_interval) do
+        with_retries(on: Proxmox::ProxmoxTaskNotFinished,
+                     tries: timeout / task_status_check_interval + 1,
+                     sleep: task_status_check_interval) do
           exit_status = get_task_exitstatus task_upid
           exit_status.nil? ? raise(Proxmox::ProxmoxTaskNotFinished) : exit_status
         end
       rescue Proxmox::ProxmoxTaskNotFinished
         raise Proxmox::ProxmoxTaskTimeout, timeout_message
+      end
+    end
+
+    # retryable 3.x removed the Kernel#retryable method that 1.x/2.x provided;
+    # call Retryable.retryable where it exists so either gem version works.
+    def with_retries(**options, &block)
+      if Retryable.respond_to?(:retryable)
+        Retryable.retryable(**options, &block)
+      else
+        retryable(**options, &block)
       end
     end
 
@@ -94,10 +105,12 @@ module Proxmox
       wait_for_completion task_response: response, timeout_message: 'vagrant_proxmox.errors.destroy_vm_timeout'
     end
 
-    def qemu_agent_get_ip(vm_id)
-      vm_info = get_vm_info vm_id
+    # First non-loopback, non-link-local IPv4 the guest agent reports, or nil.
+    # Pass node to skip the cluster-wide VM lookup.
+    def qemu_agent_get_ip(vm_id, node = nil)
+      vm_info = node ? { node: node, type: 'qemu' } : get_vm_info(vm_id)
+      return nil if vm_info.nil?
       begin
-        # binding.irb
         response = get "/nodes/#{vm_info[:node]}/#{vm_info[:type]}/#{vm_id}/agent/network-get-interfaces"
       rescue ApiError::ServerError
         return nil
@@ -113,7 +126,7 @@ module Proxmox
           # find an IPv4 address and return it
           if ip_addresses_block.dig(:"ip-address-type") == "ipv4"
             ip = ip_addresses_block.dig(:"ip-address")
-            return ip if ip != "127.0.0.1"
+            return ip unless ip.nil? || ip.start_with?('127.') || ip.start_with?('169.254.')
           end
         end
       end
@@ -155,6 +168,14 @@ module Proxmox
       wait_for_completion task_response: response, timeout_message: 'vagrant_proxmox.errors.create_vm_timeout'
     end
 
+    def set_vm_cpu(vm_id, node, cpu)
+      config_clone(node: node, vm_type: :qemu, params: { vmid: vm_id, cpu: cpu })
+    end
+
+    def set_vm_cores(vm_id, node, cores)
+      config_clone(node: node, vm_type: :qemu, params: { vmid: vm_id, cores: cores })
+    end
+
     def get_vm_config(node: required('node'), vm_id: required('node'), vm_type: required('node'))
       response = get "/nodes/#{node}/#{vm_type}/#{vm_id}/config"
       response = response[:data]
@@ -179,9 +200,26 @@ module Proxmox
       wait_for_completion task_response: response, timeout_message: 'vagrant_proxmox.errors.shutdown_vm_timeout'
     end
 
-    def snapshot_qemu_vm(vm_id, node)
-      response = post "/nodes/#{node}/qemu/#{vm_id}/snapshot", {snapname: "original", node: node, vmid: vm_id }
-      wait_for_completion task_response: response, timeout_message: 'errors.shutdown_vm_timeout'
+    def snapshot_qemu_vm(vm_id, node, name = 'original')
+      response = post "/nodes/#{node}/qemu/#{vm_id}/snapshot", {snapname: name, node: node, vmid: vm_id }
+      status = wait_for_completion task_response: response, timeout_message: 'errors.shutdown_vm_timeout'
+      raise ApiError::ServerError, "snapshot task ended with: #{status}" unless status == 'OK'
+      status
+    end
+
+    # The VM must be stopped: a disk-only snapshot has no RAM state to resume.
+    def rollback_qemu_snapshot(vm_id, node, name = 'original')
+      response = post "/nodes/#{node}/qemu/#{vm_id}/snapshot/#{name}/rollback", {}
+      status = wait_for_completion task_response: response, timeout_message: 'errors.snapshot_rollback_timeout'
+      raise ApiError::ServerError, "snapshot rollback task ended with: #{status}" unless status == 'OK'
+      status
+    end
+
+    def delete_qemu_snapshot(vm_id, node, name = 'original')
+      response = delete "/nodes/#{node}/qemu/#{vm_id}/snapshot/#{name}"
+      status = wait_for_completion task_response: response, timeout_message: 'errors.snapshot_delete_timeout'
+      raise ApiError::ServerError, "snapshot delete task ended with: #{status}" unless status == 'OK'
+      status
     end
 
     def network_qemu_vm(vm_id, node, nic, vlan)
@@ -225,6 +263,7 @@ module Proxmox
         # PVE versions differ on whether flags are 1 or true
         if truthy?(status[:exited])
           return { exitcode: status[:exitcode],
+                   signal: status[:signal],
                    stdout: status[:'out-data'].to_s,
                    stderr: status[:'err-data'].to_s,
                    truncated: truthy?(status[:'out-truncated']) || truthy?(status[:'err-truncated']) }

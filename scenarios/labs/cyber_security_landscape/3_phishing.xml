@@ -28,7 +28,8 @@
     <keyword>EXPLOITATION FRAMEWORKS</keyword>
     <keyword>MALCODE/MALWARE - SOCIAL ENGINEERING - BAITING</keyword>
     <keyword>MALCODE/MALWARE - SOCIAL ENGINEERING - PRETEXTING</keyword>
-    <keyword>MALCODE/MALWARE - VIRUSES - COUNTERMEASUMALCODE/MALWARE - VIRUSES - MACRO VIRUSES</keyword>
+    <keyword>MALCODE/MALWARE - VIRUSES - COUNTERMEASURES</keyword>
+    <keyword>MALCODE/MALWARE - VIRUSES - MACRO VIRUSES</keyword>
     <keyword>MALCODE/MALWARE - SPAM</keyword>
     <keyword>MALCODE/MALWARE - SPOOFING</keyword>
   </CyBOK>
@@ -50,7 +51,11 @@
 
 
     <service module_path=".*/phish_me_website"/>
-    <service module_path=".*/mailserver"/>
+    <service module_path=".*/mailserver">
+      <input into="server_ip">
+        <value>accountingnow.com</value>
+      </input>
+    </service>
     <vulnerability module_path=".*/phish_victim_bot">
       <input into="usernames">
         <value>s.lord</value>

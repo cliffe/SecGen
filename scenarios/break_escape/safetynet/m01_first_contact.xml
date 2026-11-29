@@ -121,8 +121,29 @@ These VMs are provisioned by the Break Escape game engine via SecGen integration
           <value>operation_shatter/deployment_notes</value> <!-- flag2: directory traversal intel -->
         </input>
         <input into="strings_to_leak">
-          <generator type="flag_generator" /> <!-- flag1: decryption key for the ENTROPY archive -->
-          
+          <!-- flag1: decryption key for the ENTROPY archive. Framed as a key-issue record so the
+               file reads like real ENTROPY key material rather than a bare token. The record text and
+               the flag are concatenated into ONE string (delim "\n", exactly parallel to
+               deployment_notes below), so derek still resolves to 2 strings_to_leak zipping cleanly
+               onto the 2 leaked_filenames - no change to flag path, value or order. The player reads
+               the record and submits the KEY line at the in-game archive station (scenario.json.erb
+               ~line 2128, "Submit it here to unlock"). -->
+          <encoder module_path="modules/encoders/selector/concatenate"> <!-- DECRYPTION_KEY -->
+            <input into="strings_to_encode">
+              <value>ENTROPY ENCRYPTED ARCHIVE -- DECRYPTION KEY
+Classification: ENTROPY -- EYES ONLY
+Cell: SOCIAL FABRIC   Operative: D. Lawson (derek)
+
+This key decrypts the ruggedised ENTROPY archive staged for Operation Shatter.
+Separate custody from the launch authorization code -- do NOT combine the two.
+No second copy exists. Launch window: Sunday 06:00 UTC.
+-- The Architect
+
+KEY:</value>
+              <generator type="flag_generator" /> <!-- flag1: archive decryption key -->
+            </input>
+          </encoder>
+
           <encoder module_path="modules/encoders/selector/concatenate"> <!-- deployment_notes -->
             <input into="strings_to_encode">
               <value>OPERATION SHATTER -- DEPLOYMENT NOTES
@@ -158,8 +179,19 @@ T-72 hours to launch.
         </input>
         <input into="strings_to_leak">
           <generator type="flag_generator" /> <!-- flag3: launch authorization code -->
+          <!-- flag4: encoded deployment intel. The configuration text and flag4 are first
+               CONCATENATED into one string, then base64-encoded as one blob, so leak_files places a
+               single base64 value in shatter_configuration (the narrated path: sudo-read it, base64
+               -d it, read the flag). A bare base64 encoder emits one output per input string, so the
+               config text and flag4 would become TWO separate strings_to_leak: three leak strings for
+               two filenames, and leak_files' zip (secgen_functions::leak_files) would append the
+               surplus flag4 value to the FIRST file (launch_flag) instead of shatter_configuration,
+               breaking the narrated route. See the note in Hacktivity
+               lib/playtest/solves/m01_first_contact.rb. -->
           <encoder module_path="modules/encoders/base/base64"> <!-- shatter_configuration -->
             <input into="strings_to_encode">
+              <encoder module_path="modules/encoders/selector/concatenate">
+                <input into="strings_to_encode">
               <value>OPERATION SHATTER -- DEPLOYMENT CONFIGURATION
 Classification: ENTROPY EYES ONLY
 
@@ -201,11 +233,11 @@ DEPLOYMENT: SUNDAY 06:00 UTC
 AUTHORISED BY: The Architect
 
 This operation will not be stopped.</value>
-              <generator type="flag_generator" /> <!-- flag4: encoded deployment intel -->
-
+                  <generator type="flag_generator" /> <!-- flag4: encoded deployment intel -->
+                </input>
+              </encoder>
             </input>
           </encoder>
-          
         </input>
       </generator>
     </input>

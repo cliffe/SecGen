@@ -19,9 +19,11 @@ BMS/SCADA thermal telemetry.
 **bms_jump_server**
 - Debian 12 system sitting between the corporate LAN and the BMS/SCADA segment
 - Exposed web service carrying the falsified rack status page
-- ProFTPD service holding OptiGrid's transferred operational intelligence
-- Legacy distccd (CVE-2004-2687) left behind by the "maintenance" crew — remote command execution
-- sudoedit (CVE-2023-22809) for local privilege escalation
+- ProFTPD 1.3.3c distribution-backdoored service: an unauthenticated remote ROOT shell.
+  It holds both OptiGrid's transferred coordination intel AND the root-only calibration
+  override — the file-drop stage already gives full control of the box by design, so no
+  separate local escalation is taught.
+- Erlang/OTP SSH daemon (CVE-2025-32433) left behind by the "maintenance" crew — unauthenticated pre-auth remote code execution
 
 **kali**
 - Kali Linux platform for reconnaissance and exploitation against the jump server
@@ -37,10 +39,14 @@ keys flags by `system_name` and takes them in document order from the generated
 flag_hints.xml. scenario.json.erb therefore expects exactly four flags on
 `bms_jump_server`, in this declared order:
 
-  flag_1  parameterised_website     -> submit_network_scan_flag
-  flag_2  proftpd_133c_backdoor     -> submit_ftp_intel_flag
-  flag_3  sudoedit                  -> submit_privesc_flag
-  flag_4  distcc_exec               -> submit_distcc_exploit_flag
+  flag_1  parameterised_website                             -> submit_network_scan_flag
+  flag_2  proftpd_133c_backdoor (coordination_notes)        -> submit_ftp_intel_flag
+  flag_3  proftpd_133c_backdoor (bms_calibration_override)  -> submit_privesc_flag
+  flag_4  ssh_erlangotp_rce                                 -> submit_erlang_rce_flag
+
+  flags 2 and 3 are BOTH leaked to /root by the one ProFTPD backdoor (its root shell reaches
+  both): coordination_notes first, then root_only/bms_calibration_override, in that declared
+  order. The in-file encoder order (below) fixes flag_2 before flag_3.
 
 If a SecGen build emits a different order or count, update `targetFlags` in
 scenario.json.erb to match — do not renumber here.
@@ -51,7 +57,7 @@ scenario.json.erb to match — do not renumber here.
 - Systems Security: vulnerability exploitation, privilege escalation
 - Cyber-Physical Systems: SCADA/ICS exposure via an OT jump host
   </description>
-  <lab_sheet_url>https://cliffe.github.io/HacktivityLabSheets/labs/safetynet/vulnerability-analysis-and-attack-surface/</lab_sheet_url>
+  <lab_sheet_url>https://cliffe.github.io/HacktivityLabSheets/labs/safetynet/erlang-otp-ssh-rce/</lab_sheet_url>
   <type>ctf-lab</type>
   <type>lab-sheet</type>
   <difficulty>medium</difficulty>
@@ -75,11 +81,13 @@ scenario.json.erb to match — do not renumber here.
 
     <base distro="Debian 12" type="desktop" name="KDE"/>
 
+    <!-- Pin the subnet so the address printed in-game (jump server 192.168.100.10)
+         matches the real build in standalone mode. 0 = bms_jump_server, 1 = kali.
+         m03 pins the same subnet. When a VmSet binding is present the game reads the
+         address from the binding instead. -->
     <input into_datastore="IP_addresses">
-      <!-- 0 bms jump server -->
-      <network_ip system="bms_jump_server"/>
-      <!-- 1 kali -->
-      <network_ip system="kali"/>
+      <value>192.168.100.10</value>
+      <value>192.168.100.3</value>
     </input>
 
     <!-- FLAG 1 (submit_network_scan_flag)
@@ -88,7 +96,12 @@ scenario.json.erb to match — do not renumber here.
          being fed from here. -->
     <service module_path=".*/parameterised_website">
       <input into="organisation">
-        <value>Albion Energy Storage — BMS Status</value>
+<!-- Immersion: the site's named contact is the game's own facility manager, Robert Vance
+             ("he runs the site, and he's on shift" - HaX), so a player who scans the BMS site sees
+             the man HaX sends them to find. Staff echo the night-shift roster the game states
+             (Voltage: "Nine on the night crew in Hall 2, the duty engineer, and the man on the
+             gate"). All cosmetic contact text; no account here gates a flag. -->
+        <value>{"business_name": "Albion Energy Storage - BMS Status", "business_motto": "Grid-scale storage, monitored around the clock.", "business_address": "Unit 4, Harbour Road, Grangemouth, FK3 8XH", "domain": "albion-energy.co.uk", "office_telephone": "01324 555 014", "office_email": "ops@albion-energy.co.uk", "industry": "Energy storage", "manager": {"name": "Robert Vance (Facility Manager)", "address": "Unit 4, Harbour Road, Grangemouth, FK3 8XH", "phone_number": "07700 900188", "email_address": "rvance@albion-energy.co.uk", "username": "rvance", "password": ""}, "employees": [{"name": "Fiona Gale - Control Room Operations", "phone_number": "01324 555 014", "email_address": "ops@albion-energy.co.uk"}, {"name": "Control Room (24h) - Hall 2", "phone_number": "01324 555 019", "email_address": "control@albion-energy.co.uk"}, {"name": "Duty Engineer - Night Shift", "phone_number": "07700 900204", "email_address": "duty@albion-energy.co.uk"}], "product_name": "Battery management system", "intro_paragraph": ["Live battery management status for the Albion grid storage site. Rack bank readings are published to the control room SCADA HMI."]}</value>
       </input>
       <input into="main_page_paragraph_content">
         <value>RACK BANK STATUS -- AUTOMATED FEED
@@ -103,45 +116,132 @@ Emergency shutdown interlocks: ARMED
 Feed source: bms-historian. Values published to the control room SCADA HMI.
 Last integrity check: PASSED</value>
       </input>
+
+      <!-- Immersion: a maintenance notice on the public status page ties the "NOMINAL / PASSED"
+           feed to OptiGrid's "calibration" - the exact cover the player later unpicks from the
+           FTP coordination notes and the root-only override. Narrative payoff (it foreshadows the
+           trick), not a red herring: it adds no new path, and contract #4782 echoes the in-game
+           OptiGrid Job Card #4782 the player already holds. The flag is unaffected (it is leaked
+           as an HTML comment in the index source by strings_to_leak, below). -->
+      <input into="visible_tabs">
+        <generator type="html_snippet_generator">
+          <input into="heading">
+            <value>Scheduled maintenance - telemetry calibration</value>
+          </input>
+          <input into="paragraphs">
+            <value>A calibration profile supplied by our maintenance contractor (OptiGrid Solutions, contract #4782) is active on rack banks A, B and C. During the calibration window the historian publishes the calibrated feed to the control-room SCADA HMI.</value>
+            <value>Readings may differ from local rack instrumentation until calibration completes. Operators should act on the published feed. Emergency shutdown interlocks remain armed.</value>
+            <value>Maintenance contact: OptiGrid Solutions, ops@optigrid-solutions.co.uk. Site contact: Robert Vance, Facility Manager.</value>
+          </input>
+        </generator>
+      </input>
+
       <input into="strings_to_leak">
         <generator type="flag_generator"/>
       </input>
     </service>
 
-    <!-- FLAG 2 (submit_ftp_intel_flag)
+    <!-- FLAG 2 (submit_ftp_intel_flag) and FLAG 3 (submit_privesc_flag)
          OptiGrid's transfer channel, left running with the backdoored ProFTPD the
-         "maintenance crew" installed. Holds the cross-cell coordination intel. -->
+         "maintenance crew" installed. The distribution backdoor gives an UNAUTHENTICATED
+         ROOT shell, so the file-drop stage already owns the box by design. Two files are
+         leaked to /root and read over that root shell, in declared order:
+           1. coordination_notes            (flag_2) — the cross-cell coordination intel
+           2. root_only/bms_calibration_override (flag_3) — the root-only sabotage override
+         There is deliberately no separate privilege-escalation step: the former sudoedit
+         (CVE-2023-22809) stage was removed because the backdoor's root shell already reaches
+         the root-only override, which made the escalation redundant. zip() in
+         secgen_functions::leak_files pairs strings_to_leak[i] with leaked_filenames[i], so
+         the two encoders below must stay in the same order as the two filenames. -->
     <vulnerability module_path=".*/proftpd_133c_backdoor">
       <input into="organisation">
-        <value>OptiGrid Solutions</value>
+        <value>{"business_name": "OptiGrid Solutions", "business_motto": "Smarter grids, quietly maintained.", "business_address": "12 Canal Wharf, Leeds, LS11 5PS", "domain": "optigrid-solutions.co.uk", "office_telephone": "0113 496 0727", "office_email": "ops@optigrid-solutions.co.uk", "industry": "Grid maintenance contractor", "manager": {"name": "Darren Pryce", "address": "12 Canal Wharf, Leeds, LS11 5PS", "phone_number": "07700 900412", "email_address": "dpryce@optigrid-solutions.co.uk", "username": "dpryce", "password": ""}, "employees": [], "product_name": "Maintenance file transfer", "intro_paragraph": ["OptiGrid Solutions provides maintenance and integration services for grid storage operators."]}</value>
       </input>
       <input into="strings_to_leak">
-        <generator type="flag_generator"/>
+        <!-- R27: each leaked file carries a real in-fiction document (heading + text);
+             the flag is concatenated on the end so exploitation still yields it.
+             ENCODER 1 = coordination_notes (flag_2). -->
+        <encoder module_path="modules/encoders/selector/concatenate">
+          <input into="strings_to_encode">
+            <value>OPTIGRID SOLUTIONS -- SITE TRANSFER CHANNEL
+Cross-cell coordination intel (Critical Mass)
+
+Contract cover: "preventive maintenance, battery management system". Albion
+believes OptiGrid is a telemetry-calibration vendor. In reality this jump host
+is ours: it sits between Albion's corporate LAN and the BMS/SCADA segment, and
+everything the control room trusts passes through it.
+
+Coordination across the cells runs on this channel:
+- The telemetry stays falsified while the control room trusts the feed. Keep
+  every reading NOMINAL; the operators act on the screen, not on the rack.
+- The physical work -- the charge-ceiling change on the banks -- is staged
+  under the calibration override, root only.
+- Hold until the signal. All cells move on the same window.
+
+Operator procedures are not kept here. See the toolkit notes.</value>
+            <generator type="flag_generator"/>
+          </input>
+        </encoder>
+        <!-- ENCODER 2 = root_only/bms_calibration_override (flag_3). Root-only sabotage
+             document, read over the same backdoor root shell. Formerly the sudoedit stage. -->
+        <encoder module_path="modules/encoders/selector/concatenate">
+          <input into="strings_to_encode">
+            <value>BMS CALIBRATION OVERRIDE -- RESTRICTED (root)
+Albion Energy Storage -- rack banks A / B / C
+
+This override replaces the safe charge ceiling on every bank with the
+"calibration" profile OptiGrid supplied. The racks are driven past the
+manufacturer limit while the historian still publishes NOMINAL to the
+control-room screens.
+
+- Charge ceiling: OVERRIDDEN on Bank A, Bank B and Bank C.
+- Hydrogen detection and thermal interlocks: reported ARMED, suppressed in the feed.
+- Emergency shutdown is the only thing left that answers the real state of the racks.
+
+Read at root, this is the whole trick: the plant is being pushed towards thermal
+runaway while every screen in the control room says it is fine.</value>
+            <generator type="flag_generator"/>
+          </input>
+        </encoder>
       </input>
       <input into="leaked_filenames">
         <value>optigrid_transfer/coordination_notes</value>
-      </input>
-    </vulnerability>
-
-    <!-- FLAG 3 (submit_privesc_flag)
-         sudoedit (CVE-2023-22809). sudo_baron was swapped out: it conflicts with every
-         base except Debian 10 Buster, and this system is Debian 12. The maintenance account can become root, which is how
-         the crew rewrote the telemetry the control room trusts. -->
-    <vulnerability module_path=".*/sudoedit">
-      <input into="strings_to_leak">
-        <generator type="flag_generator"/>
-      </input>
-      <input into="leaked_filenames">
         <value>root_only/bms_calibration_override</value>
       </input>
     </vulnerability>
 
-    <!-- FLAG 4 (submit_distcc_exploit_flag)
-         Legacy distccd on a high port — runs compile jobs for anyone who can reach
-         it. This is the route onto the jump server. -->
-    <vulnerability cve="CVE-2004-2687">
+    <!-- FLAG 4 (submit_erlang_rce_flag)
+         Erlang/OTP SSH daemon (CVE-2025-32433) on a high port — a brand-new pre-auth
+         RCE in the plant's control stack, left reachable by the "maintenance" crew.
+         This is the route onto the jump server.
+         The port is fixed at 22222 and printed on the in-game OptiGrid Job Card #4782
+         (keep this value in step with foothold_port in the Break Escape scenario). It
+         is deliberately outside nmap's default top-1000, so the job card is a useful
+         shortcut, while a full port sweep still finds it. -->
+    <vulnerability module_path=".*/ssh_erlangotp_rce">
       <input into="strings_to_leak">
-        <generator type="flag_generator"/>
+        <!-- R27: in-fiction operator notes; flag concatenated on the end. -->
+        <encoder module_path="modules/encoders/selector/concatenate">
+          <input into="strings_to_encode">
+            <value>OPTIGRID TOOLKIT -- OPERATOR NOTES
+Maintenance crew, internal use only
+
+This jump server is the way onto Albion's control stack. We left the
+control-stack service daemon reachable on its high port so the crew can get back
+in without ever touching Albion's help desk.
+
+- From here, the transfer channel carries the coordination notes.
+- As root, the calibration override does the real work on the banks.
+- The falsified rack-status page is what the control room sees. Keep it green.
+- When the window comes, the override goes live on all three banks at once.
+
+Leave nothing signed. OptiGrid is a shell -- there is no help desk to call.</value>
+            <generator type="flag_generator"/>
+          </input>
+        </encoder>
+      </input>
+      <input into="ssh_port">
+        <value>22222</value>
       </input>
       <input into="leaked_filenames">
         <value>optigrid_toolkit/operator_notes</value>

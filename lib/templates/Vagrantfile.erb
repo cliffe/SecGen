@@ -71,6 +71,8 @@ Vagrant.configure(VAGRANTFILE_API_VERSION) do |config|
             Print.err "Scenario includes #{selected_module.attributes['name']} which is not available on Proxmox!"
             return nil
           else
+            # per-node copies of the templates are named <template><suffix>
+            @proxmox_base_template += @options[:proxmoxtemplatesuffix].to_s
             @base_template = @proxmox_base_template
           end
         when "esxi"
@@ -85,6 +87,15 @@ Vagrant.configure(VAGRANTFILE_API_VERSION) do |config|
 -%>
   config.vm.define "<%= system.name %>" do |<%= system.name %>|
 <%
+    windows_system = system.module_selections.any? { |m| m.module_type == 'base' && m.attributes['platform']&.first.to_s.downcase == 'windows' }
+    other_puppet_dirs = (@systems.map(&:name) - [system.name]).map { |n| "/puppet/#{n}/" }
+    unless windows_system || other_puppet_dirs.empty?
+-%>
+    # The project is copied to /vagrant on each VM; leave out the other systems' puppet trees,
+    # which can hold large bundled files and fill the guest's disk.
+    <%= system.name %>.vm.synced_folder '.', '/vagrant', type: 'rsync', rsync__exclude: <%= other_puppet_dirs.inspect %>
+<%
+    end
     case provider
     when "ovirt"
 %>
@@ -137,8 +148,17 @@ end
       # proxmox.qemu_nic_model = 'virtio'
       # proxmox.qemu_bridge = 'vmbr0'
 
-      proxmox.vm_id_range = 1000..999999999
-      proxmox.vm_memory = 4096
+      # A clone runs as a Proxmox 'qmclone' task, which the provider times with
+      # imgcopy_timeout; its default is 120 seconds. wait_for_completion raises on
+      # timeout rather than returning a failure, so the provider's own 30-attempt
+      # clone retry loop never covers a timeout, only a lock conflict. A large
+      # template on busy shared storage regularly needs more than two minutes to
+      # clone, and without this the whole build fails with 'Unable to clone the
+      # virtual machine! Cause: Timeout error'.
+      proxmox.imgcopy_timeout = 1800
+
+      proxmox.vm_id_range = <%= @options[:proxmoxvmidmin] || 1000 %>..<%= @options[:proxmoxvmidmax] || 999999999 %>
+      proxmox.vm_memory = <%= proxmox_memory(system) %>
       proxmox.selected_node = '<%= @options[:proxmoxnode] %>'
       proxmox.disable_adjust_forwarded_port = true
     end
@@ -312,8 +332,21 @@ end
     #<%= system.name %>.vm.synced_folder '.', '/vagrant', disabled: true
     <% end %>
 <%   when 'network' -%>
+<%     # Internal network (e.g. for llm_relay): untagged NIC on the given bridge, outside the lab network map -%>
+<%     if selected_module.attributes['type'].to_a.include?('internal_network')
+         internal_bridge = selected_module.received_inputs['bridge']&.first.to_s
+         internal_ip = selected_module.received_inputs['internal_ip']&.first.to_s
+         internal_netmask = selected_module.received_inputs['internal_netmask']&.first.to_s
+         internal_netmask = '255.255.0.0' if internal_netmask.empty? -%>
+<%       if provider == "proxmox" && internal_ip.empty? -%>
+    <%= system.name %>.vm.network :private_network, type: "dhcp", proxmox_bridge: "<%= internal_bridge %>"
+<%       elsif provider == "proxmox" -%>
+    <%= system.name %>.vm.network :private_network, ip: "<%= internal_ip %>", netmask: "<%= internal_netmask %>", proxmox_bridge: "<%= internal_bridge %>"
+<%       else -%>
+    # internal_network is only supported on Proxmox: not attached for this provider
+<%       end -%>
 <%     # DHCP networking -%>
-      <% if (!selected_module.received_inputs.include?('IP_address')) and (selected_module.received_inputs['range']&.first.nil? || selected_module.received_inputs['range']&.first == 'dhcp') %>
+      <% elsif (!selected_module.received_inputs.include?('IP_address')) and (selected_module.received_inputs['range']&.first.nil? || selected_module.received_inputs['range']&.first == 'dhcp') %>
         <%       if (@options.has_key? :ovirtnetwork) && provider == "ovirt"  %>
     <%= system.name %>.vm.network :<%= selected_module.attributes['type'].first %>, type: "dhcp", :ovirt__network_name => '<%= get_ovirt_network_name(system.name, @options[:ovirtnetwork]) %>'
 <%       elsif provider == "proxmox"  %>
@@ -385,6 +418,25 @@ end
       -%>
 <%=   module_name%>.facter = {
         "base64_inputs_file" => '<%= json_inputs_filename %>',
+<%      internal_network = system.module_selections.find { |m| m.module_type == 'network' && m.attributes['type'].to_a.include?('internal_network') }
+        if internal_network
+          internal_ip = internal_network.received_inputs['internal_ip']&.first.to_s
+          # the system's lab (non-internal) networks as CIDRs, e.g. "10.229.0.0/24"
+          lab_networks = system.module_selections.select { |m| m.module_type == 'network' && m != internal_network }.map do |m|
+            ip = lookup_network_ip(m)
+            next unless ip
+            mask = m.received_inputs['subnet_mask']&.first.to_s
+            mask = '255.255.255.0' if mask.empty?
+            "#{IPAddr.new("#{ip}/#{mask}")}/#{IPAddr.new(mask).to_i.to_s(2).count('1')}"
+          end.compact.uniq.join(' ') -%>
+        # the system has an internal_network module: "dhcp" or its static IP, and its lab networks
+        "secgen_internal_network" => '<%= internal_ip.empty? ? 'dhcp' : internal_ip %>',
+        "secgen_lab_networks" => '<%= lab_networks %>',
+<%      end -%>
+<%      if selected_module.attributes['type'].to_a.include?('llm_api_key') -%>
+        # from secgen.rb --llm-api-key (via the environment, so the key is never written here)
+        "llm_api_key" => ENV['SECGEN_LLM_API_KEY'].to_s,
+<%      end -%>
       }
 <%    end -%>
       <%=module_name%>.module_path = "<%="puppet/#{system.name}/modules"%>"

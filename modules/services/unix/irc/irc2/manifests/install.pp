@@ -1,5 +1,5 @@
 class irc2::install {
-  package { 'ngircd':
+  package { 'ircd-irc2':
     ensure => 'installed',
   }
 }

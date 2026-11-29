@@ -12,10 +12,13 @@ require_relative 'lib/helpers/gem_exec.rb'
 require_relative 'lib/helpers/ovirt.rb'
 require_relative 'lib/helpers/proxmox.rb'
 require_relative 'lib/helpers/kubevirt.rb'
+require_relative 'lib/helpers/destroy_functions.rb'
 require_relative 'lib/readers/system_reader.rb'
 require_relative 'lib/readers/module_reader.rb'
 require_relative 'lib/output/project_files_creator.rb'
 require_relative 'lib/helpers/network.rb'
+require_relative 'lib/helpers/test_results.rb'
+require_relative 'lib/test/module_test_scenario.rb'
 
 # Displays secgen usage data
 def usage
@@ -36,12 +39,22 @@ def usage
    --cpu-cores: Number of virtual CPUs for generated VMs
    --help, -h: Shows this usage information
    --system, -y [system_name]: Only build this system_name from the scenario
-   --snapshot: Creates a snapshot of VMs once built
+   --snapshot: Creates a snapshot of VMs once built (on Proxmox, a build that runs tests
+              always snapshots before the test boot and rolls back to it after a PASS;
+              --snapshot keeps the snapshot afterwards)
    --no-tests: Prevent post-provisioning tests from running.
-   --no-destroy-on-failure: Don't delete VMs that fail to build (except when retrying).
+   --no-destroy-on-failure: Keep VMs that fail to build or don't PASS post-provision tests
+              (except when retrying a build). For investigating; by default they are destroyed.
    --retries [number]: Retry building vms that fail to build this many attempts.
+   --vagrant-timeout [minutes]: Give up on a vagrant up that prints nothing for this many minutes,
+              destroy its VMs and retry (counts against --retries). Off by default: a build
+              is never cut short.
    --no-parallel: Build one VM at a time.
    --verbose: Show full Vagrant log output as VMs are being built.
+   --keep-vms: test-scenario/test-module: keep the VMs and project after testing, even on PASS.
+   --keep-dir: destroy-project: delete the VMs but keep the project directory.
+   --test-base [base]: test-module: base module for the test VM, as modules/bases/<name> or <name>
+              (default debian_bookworm_desktop_kde).
 
    VIRTUALBOX OPTIONS:
    --gui-output, -g: Show the running VM (not headless)
@@ -82,6 +95,16 @@ def usage
    --proxmox-node [node]
    --proxmox-network [proxmox network name]
    --proxmox-vlan [vlan number]
+   --proxmox-vmid-min [number]  Lowest VMID the Proxmox provider may allocate (default: 1000)
+   --proxmox-vmid-max [number]  Highest VMID the Proxmox provider may allocate (default: 999999999)
+   --proxmox-template-suffix [suffix]  Appended to every base's proxmox_template name, to clone
+              from per-node copies of the templates (e.g. --proxmox-node pmox02
+              --proxmox-template-suffix -pmox02 uses bookworm-desktop-kde-20260715-pmox02)
+
+   LLM OPTIONS:
+   --llm-api-key [key]: API key for the local LLM gateway, given to modules of type llm_api_key (e.g. llm_relay)
+       as the fact llm_api_key at provision time. Not written to the project: the Vagrantfile reads it from
+       SECGEN_LLM_API_KEY. Keep it in a --read-options file, not on the command line.
 
    KUBEVIRT OPTIONS:
    --kubevirt-namespace [namespace]: Run the lab in this namespace (this is what selects the
@@ -134,6 +157,16 @@ def usage
               missing ones themselves.
    create-forensic-image: Builds forensic images from a previously generated project
               (can be used in combination with --project [dir])
+   test-scenario [xml file]: Builds the scenario (or --scenario), runs every module's
+              secgen_test (on Proxmox: after net0 teardown and a reboot, over the
+              QEMU Guest Agent), writes test_results/<project-id>/summary.json,
+              then destroys the VMs and project. Exit 0 PASS, 1 FAIL, 2 SKIP.
+   test-module [module path]: As test-scenario, for a one-system scenario holding
+              just that module (e.g. modules/services/unix/ftp/proftpd).
+   destroy-project: Deletes the VMs of a previously built project (--project [dir]), then
+              removes the project directory (unless --keep-dir). Proxmox projects
+              are hard-stopped and deleted through the API and need the Proxmox
+              options (e.g. --read-options [conf path]); others use vagrant destroy.
    list-scenarios: Lists all scenarios that can be used with the --scenario option
    list-projects: Lists all projects that can be used with the --project option
    delete-all-projects: Deletes all current projects in the projects directory
@@ -205,7 +238,7 @@ end
 # Builds the vm via the vagrant file in the project dir
 # @param project_dir
 def build_vms(scenario, project_dir, options)
-  unless project_dir.include? ROOT_DIR
+  unless project_dir.start_with?('/')
     Print.info 'Relative path to project detected'
     project_dir = "#{ROOT_DIR}/#{project_dir}"
     Print.info "Using #{project_dir}"
@@ -246,10 +279,23 @@ def build_vms(scenario, project_dir, options)
   # retry count, for when things fail to build
   retry_count = options.has_key?(:retries) ? options[:retries].to_i : 0
   successful_creation = false
+  options[:build_attempts] = 0
+
+  # On Proxmox, tests run after the post-build (net0 teardown + reboot), not here.
+  proxmox_tests = ProxmoxFunctions.provider_proxmox?(options) && !options[:notests]
+
+  tests_failed = false
 
   while retry_count >= 0 and !successful_creation
-    vagrant_output = GemExec.exe('vagrant', project_dir, "#{command} #{system}")
-    if vagrant_output[:status] == 0 and post_provision_tests(project_dir, options)
+    options[:build_attempts] += 1
+    vagrant_timeout = options[:vagrant_timeout] ? options[:vagrant_timeout] * 60 : 45 * 60
+    vagrant_output = GemExec.exe('vagrant', project_dir, "#{command} #{system}", timeout: vagrant_timeout)
+    if vagrant_output[:status] == 0 and !proxmox_tests and !post_provision_tests(project_dir, options)
+      # Built, but a test didn't PASS (FAIL, or SKIP: couldn't be verified). Not a build flake, so retrying won't help.
+      tests_failed = true
+      break
+    end
+    if vagrant_output[:status] == 0
       Print.info 'VMs created.'
       successful_creation = true
       if options[:shutdown] or OVirtFunctions::provider_ovirt?(options) or ProxmoxFunctions::provider_proxmox?(options)
@@ -264,12 +310,17 @@ def build_vms(scenario, project_dir, options)
           split = vagrant_output[:output].split('==> ')
           failures_to_destroy = []
           split.each do |line|
-            if match = line.match(/^([-a-zA-Z_0-9]+):[^:]+An error occured/i)
+            if match = line.match(/^([-a-zA-Z_0-9]+):[^:]+An error occur+ed/i)
               vm_to_destroy = match.captures[0]
               failures_to_destroy << vm_to_destroy
             elsif match = line.match(/^([-a-zA-Z_0-9]+):[^:]+Error:/i)
               vm_to_destroy = match.captures[0]
               failures_to_destroy << vm_to_destroy
+            elsif (match = line.match(/^([-a-zA-Z_0-9]+): Cloning the VM/)) && line.include?('Unable to clone the virtual machine')
+              # The Proxmox clone failure is printed without a '==> <vm>:' prefix, and the
+              # lines between it and the VM name contain colons, so the patterns above
+              # (which can't cross a colon) never reach it.
+              failures_to_destroy << match.captures[0]
             elsif match = line.match(/^([-a-zA-Z_0-9]+):[^:]+VM is not created/i)
               vm_not_to_destroy = match.captures[0]
               Print.err "Not going to destroy #{vm_not_to_destroy}, since it does not exist"
@@ -281,11 +332,22 @@ def build_vms(scenario, project_dir, options)
           failures_to_destroy = failures_to_destroy.uniq
 
           if failures_to_destroy.size == 0
-            Print.err 'Failed. Not retrying. Please refer to the error above.'
-            exit 1
+            # e.g. the intermittent no-DHCP-lease on the provisioning net, where
+            # vagrant gives up waiting for an IP without naming the VM as failed.
+            Print.err 'Error creating VMs (could not tell which failed): destroying all VMs and retrying...'
+            DestroyFunctions.destroy_vms(project_dir, options)
+            retry_count -= 1
+            next
           end
           Print.err 'Error creating VMs [' + failures_to_destroy.join(',') + '] destroying VMs and retrying...'
           failures_to_destroy.each do |failed_vm|
+            if ProxmoxFunctions.provider_proxmox?(options)
+              unless DestroyFunctions.destroy_vms(project_dir, options, [failed_vm]).empty?
+                Print.err "Failed to destroy #{failed_vm}. Exiting."
+                exit 1
+              end
+              next
+            end
             destroy = 'destroy ' + failed_vm + ' -f'
             destroy_output = GemExec.exe('vagrant', project_dir, destroy)
             if destroy_output[:status] == 0
@@ -303,25 +365,37 @@ def build_vms(scenario, project_dir, options)
           end
         else # TODO:  elsif vagrant_output[:exception].type == ProcessHelper::TimeoutError   >destroy individually broken vms as above?
           Print.err 'Vagrant up timeout, destroying VMs and retrying...'
-          GemExec.exe('vagrant', project_dir, 'destroy -f')
+          DestroyFunctions.destroy_vms(project_dir, options)
         end
       else
         if options[:nodestroy]
           Print.err "Not destroying failed VM."
         else
           Print.err 'Error provisioning VMs, destroying VMs and exiting SecGen.'
-          GemExec.exe('vagrant', project_dir, 'destroy -f')
+          DestroyFunctions.destroy_vms(project_dir, options)
         end
         exit 1
       end
     end
     retry_count -= 1
   end
+  if tests_failed
+    summary = TestResults.write_report(project_dir, source_scenario: options[:test_source] || scenario,
+                                       build: { status: 'success', attempts: options[:build_attempts], log: nil },
+                                       started_at: $beginning_time, test_runs: options[:test_runs] || [])
+    destroy_after_test_failure(scenario, project_dir, options)
+    return summary
+  end
   if successful_creation
+    build = { status: 'success', attempts: options[:build_attempts], log: nil }
     if OVirtFunctions.provider_ovirt?(options)
       ovirt_post_build(options, scenario, project_dir)
     elsif ProxmoxFunctions.provider_proxmox?(options)
-      proxmox_post_build(options, scenario, project_dir)
+      # Snapshot before the test boot, so the tests' traces can be rolled back after a
+      # PASS. Not for test-scenario/test-module, which delete the VMs afterwards.
+      revert = proxmox_tests && (!options[:test_command] || options[:keepvms])
+      snapshot_failed = proxmox_post_build(options, scenario, project_dir, test_snapshot: revert)
+      return proxmox_post_build_tests(options, scenario, project_dir, build, snapshot_failed: snapshot_failed) if proxmox_tests
     elsif options[:snapshot]
       # snapshots happen in the above post_build functions
       # VirtualBox snapshots
@@ -329,9 +403,14 @@ def build_vms(scenario, project_dir, options)
       sleep(10) # give oVirt/Virtualbox a chance to save any VM config changes before creating the snapshot
       GemExec.exe('vagrant', project_dir, 'snapshot push')
     end
+    unless options[:notests]
+      return TestResults.write_report(project_dir, source_scenario: scenario, build: build,
+                                      started_at: $beginning_time, test_runs: options[:test_runs] || [])
+    end
+    nil
   else
     Print.err "Failed to build VMs"
-    show_running_time(beginning_time)
+    show_running_time($beginning_time)
     exit 1
   end
 end
@@ -357,7 +436,10 @@ end
 
 # actions on the VMs after vagrant has built them
 # this includes networking and snapshots
-def proxmox_post_build(options, scenario, project_dir)
+# test_snapshot: take the "original" snapshot even without --snapshot, for rolling
+# back after the tests. Returns the VMs that could not be snapshotted (nil if no
+# snapshot was taken).
+def proxmox_post_build(options, scenario, project_dir, test_snapshot: false)
   Print.std 'Taking Proxmox post-build actions...'
 
 Print.info 'Removing provisioning NIC'
@@ -376,15 +458,19 @@ rescue Proxmox::ApiError::ConnectionError => e
   end
 end
 
-if options[:snapshot]
+ProxmoxFunctions::apply_vm_config(project_dir, get_vm_names(scenario), options)
+
+snapshot_failed = nil
+if options[:snapshot] || test_snapshot
   Print.info 'Creating a snapshot of VM(s)'
   sleep(1)
-  ProxmoxFunctions::create_snapshot(project_dir, get_vm_names(scenario), options)
+  snapshot_failed = ProxmoxFunctions::create_snapshot(project_dir, get_vm_names(scenario), options)
 end
 
 if options[:proxmox_post_boot]
   ProxmoxFunctions::start_vms(project_dir, get_vm_names(scenario), options)
 end
+test_snapshot ? snapshot_failed : nil
 end
 
 # Builds, provisions and tests a KubeVirt lab from a generated project.
@@ -636,24 +722,154 @@ def post_provision_tests(project_dir, options)
     reboot_cycle(project_dir, options)
     Print.info 'Running post-provision tests...'
 
-    test_module_outputs = []
-    test_script_paths = Dir.glob("#{project_dir}/puppet/*/modules/*/secgen_test/*.rb")
-    test_script_paths.each do |test_file_path|
-      test_stdout, test_stderr, test_status = Open3.capture3("bundle exec ruby #{test_file_path}")
-      test_module_outputs << {:stdout => test_stdout.split("\n"), :stderr => test_stderr, :exit_status => test_status}
-    end
-    test_module_outputs.each do |test_output|
-      if test_output[:exit_status].exitstatus != 0
-        tests_passed = false
-        Print.err test_output[:stdout].join("\n")
-        Print.err "Post provision tests contained failures!"
-        Print.err test_output[:stderr]
-      else
-        Print.info test_output[:stdout].join("\n")
-      end
+    # Anything but PASS fails the build: a SKIP (could not test, e.g. no IP) is unverified,
+    # and surviving VMs are taken as good builds.
+    options[:test_runs] = TestResults.run_tests(project_dir)
+    if options[:test_runs].any? { |r| r['status'] != 'PASS' }
+      tests_passed = false
+      Print.err "Post provision tests did not all pass!"
     end
   end
   tests_passed
+end
+
+# Proxmox: runs the tests once the post-build is done, i.e. after net0 teardown
+# and a full stop/start, so the VMs are tested in their final state (static IPs
+# up, reboot-dependent modules settled). Writes test_results/<project-id>/ and
+# returns the summary. Leaves the VMs running only if --proxmox-post-boot.
+# snapshot_failed (from proxmox_post_build): when not nil, a PASS rolls the VMs
+# back to the pre-test snapshot, so they carry no traces of the tests; a VM that
+# can't be rolled back (or was never snapshotted) turns the PASS into a FAIL.
+def proxmox_post_build_tests(options, scenario, project_dir, build, snapshot_failed: nil)
+  vm_names = get_vm_names(scenario)
+  ProxmoxFunctions::start_vms(project_dir, vm_names, options) unless options[:proxmox_post_boot]
+  agent_wait = (ENV['SECGEN_AGENT_WAIT_BOOT'] || 600).to_i
+  Print.info "Waiting up to #{agent_wait}s for the QEMU Guest Agent on each VM..."
+  ProxmoxFunctions::wait_for_agents(project_dir, vm_names, options, agent_wait)
+  settle = (ENV['SECGEN_TEST_SETTLE'] || 30).to_i
+  Print.info "Letting services settle for #{settle}s..."
+  sleep(settle)
+
+  Print.info 'Running post-provision tests over the QEMU Guest Agent...'
+  test_runs = TestResults.run_tests(project_dir)
+  summary = TestResults.write_report(project_dir, source_scenario: options[:test_source] || scenario,
+                                     build: build, started_at: $beginning_time, test_runs: test_runs)
+
+  if summary[:status] == 'PASS' && snapshot_failed
+    Print.info 'Rolling back VMs to their pre-test snapshot...'
+    failed = snapshot_failed + ProxmoxFunctions::rollback_snapshots(project_dir, vm_names - snapshot_failed, options,
+                                                                  keep: options[:snapshot])
+    summary = TestResults.record_revert(project_dir, summary, failed)
+    if failed.empty? && (options[:proxmox_post_boot] || options[:test_command])
+      ProxmoxFunctions::start_vms(project_dir, vm_names, options)
+    end
+  end
+
+  if summary[:status] != 'PASS'
+    destroy_after_test_failure(scenario, project_dir, options)
+  elsif snapshot_failed
+    # rolled back: already stopped, or restarted above
+  elsif !(options[:proxmox_post_boot] || options[:test_command])
+    Print.info 'Shutting down VMs after testing'
+    ProxmoxFunctions::shutdown_vms(project_dir, vm_names, options)
+  end
+  summary
+end
+
+# A test FAILed or SKIPped: destroy the VMs (the project dir and results stay), so an
+# unverified build is never left looking like a good one (batches treat surviving VMs as
+# successes). --no-destroy-on-failure / --keep-vms keep them for investigation.
+# test-scenario/test-module do their own cleanup afterwards.
+def destroy_after_test_failure(scenario, project_dir, options)
+  return if options[:test_command]
+  if options[:nodestroy]
+    Print.err 'Post-provision tests did not pass: keeping the VMs (--no-destroy-on-failure).'
+    return
+  end
+  Print.err 'Post-provision tests did not pass: destroying the VMs.'
+  remaining = DestroyFunctions.destroy_vms(project_dir, options)
+  Print.err "VMs not destroyed: #{remaining.join(', ')}" unless remaining.empty?
+end
+
+
+# test-scenario / test-module: build, test (after net0 teardown + reboot on
+# Proxmox), write test_results/<project-id>/, destroy the VMs and project
+# (unless --keep-vms). Exits 0 PASS, 1 FAIL (or the build failed), 2 SKIP.
+def test_command(command, target, scenario, project_dir, options)
+  options.delete(:notests)
+  options[:test_command] = command
+  options[:retries] ||= 1 # absorb the intermittent provisioning-net flake
+  generated = nil
+  if command == 'test-module'
+    unless target
+      Print.err 'Usage: secgen.rb [options] test-module <module path>'
+      exit 1
+    end
+    begin
+      test_scenario = ModuleTestScenario.new(target, base: options[:test_base])
+    rescue ArgumentError => e
+      Print.err e.message
+      exit 1
+    end
+    generated = test_scenario.write(ModuleTestScenario.path_for(target, options[:prefix]))
+    options[:test_source] = test_scenario.module_path
+    scenario = generated
+  elsif target
+    scenario = target
+  end
+  scenario = File.expand_path(scenario)
+  unless File.exist?(scenario)
+    Print.err "Scenario not found: #{scenario}"
+    exit 1
+  end
+  project_dir ||= default_project_dir
+  project_dir = File.expand_path(project_dir)
+
+  summary = nil
+  begin
+    build_config(scenario, project_dir, options)
+    summary = build_vms(scenario, project_dir, options)
+  rescue SystemExit => e
+    Print.err "Build failed (exit #{e.status})"
+  end
+  if summary.nil?
+    summary = TestResults.write_report(project_dir, source_scenario: options[:test_source] || scenario,
+                                       build: { status: 'failed', attempts: options[:build_attempts] || 0, log: nil },
+                                       started_at: $beginning_time)
+  end
+
+  if options[:keepvms]
+    Print.info "Keeping VMs and project (--keep-vms): #{project_dir}"
+  elsif options[:nodestroy] && summary[:status] != 'PASS'
+    Print.info "Keeping the VMs and project (did not PASS; --no-destroy-on-failure): #{project_dir}"
+  elsif File.directory?(project_dir)
+    # (no project dir: the build failed before creating one, so there is nothing to destroy)
+    Print.info 'Destroying test VMs...'
+    DestroyFunctions.destroy_project(project_dir, options)
+  end
+  FileUtils.rm_f(generated) if generated
+
+  status = summary[:status]
+  Print.info "#{command}: #{status}"
+  show_running_time($beginning_time)
+  exit(TestResults::EXIT_CODES[status] || 1)
+end
+
+# destroy-project: delete a built project's VMs, then the project directory.
+# The Proxmox options are only required for a Proxmox project.
+def destroy_project_command(project_dir, options)
+  unless project_dir && File.directory?("#{project_dir}/.vagrant/machines")
+    Print.err 'destroy-project needs --project [dir] of a built project (no .vagrant/machines found)'
+    exit 1
+  end
+  project_dir = File.expand_path(project_dir)
+  if DestroyFunctions.proxmox_project?(project_dir) && !ProxmoxFunctions.provider_proxmox?(options)
+    Print.err "#{project_dir} was built on Proxmox: pass the Proxmox options " \
+              '(e.g. --read-options [conf path]) so its VMs can be deleted through the API'
+    exit 1
+  end
+  remaining = DestroyFunctions.destroy_project(project_dir, options, remove_project: !options[:keepdir])
+  exit(remaining.empty? ? 0 : 1)
 end
 
 def show_running_time(beginning_time)
@@ -682,7 +898,7 @@ Print.std '~'*47
 Print.debug "\nPlease take a minute to tell us how you are using SecGen:"
 Print.debug "https://tinyurl.com/SecGenFeedback\n"
 
-beginning_time = Time.now
+beginning_time = $beginning_time = Time.now
 
 # Add read-options from config file (needs handling before options parsed by GetoptLong)
 if ARGV.include? '--read-options'
@@ -722,6 +938,10 @@ opts = GetoptLong.new(
     ['--no-parallel', GetoptLong::NO_ARGUMENT],
     ['--verbose', GetoptLong::NO_ARGUMENT],
     ['--retries', GetoptLong::REQUIRED_ARGUMENT],
+    ['--vagrant-timeout', GetoptLong::REQUIRED_ARGUMENT],
+    ['--keep-vms', GetoptLong::NO_ARGUMENT],
+    ['--keep-dir', GetoptLong::NO_ARGUMENT],
+    ['--test-base', GetoptLong::REQUIRED_ARGUMENT],
     ['--ovirtuser', GetoptLong::REQUIRED_ARGUMENT],
     ['--ovirtpass', GetoptLong::REQUIRED_ARGUMENT],
     ['--ovirt-url', GetoptLong::REQUIRED_ARGUMENT],
@@ -735,6 +955,10 @@ opts = GetoptLong.new(
     ['--proxmox-node', GetoptLong::REQUIRED_ARGUMENT],
     ['--proxmox-network', GetoptLong::REQUIRED_ARGUMENT],
     ['--proxmox-vlan', GetoptLong::REQUIRED_ARGUMENT],
+    ['--proxmox-vmid-min', GetoptLong::REQUIRED_ARGUMENT],
+    ['--proxmox-vmid-max', GetoptLong::REQUIRED_ARGUMENT],
+    ['--proxmox-template-suffix', GetoptLong::REQUIRED_ARGUMENT],
+    ['--llm-api-key', GetoptLong::REQUIRED_ARGUMENT],
     ['--proxmox-post-boot', GetoptLong::NO_ARGUMENT],
     ['--kubevirt-namespace', GetoptLong::REQUIRED_ARGUMENT],
     ['--kubevirt-kubeconfig', GetoptLong::REQUIRED_ARGUMENT],
@@ -875,6 +1099,19 @@ opts.each do |opt, arg|
   when '--proxmox-vlan'
     Print.info "Proxmox Network VLAN : #{arg}"
     options[:proxmoxvlan] = arg.to_i
+  when '--proxmox-vmid-min'
+    Print.info "Proxmox VMID min : #{arg}"
+    options[:proxmoxvmidmin] = arg.to_i
+  when '--proxmox-vmid-max'
+    Print.info "Proxmox VMID max : #{arg}"
+    options[:proxmoxvmidmax] = arg.to_i
+  when '--proxmox-template-suffix'
+    Print.info "Proxmox template suffix : #{arg}"
+    options[:proxmoxtemplatesuffix] = arg
+  when '--llm-api-key'
+    Print.info "LLM API key : ********"
+    # like SECGEN_PROXMOX_PASS: the Vagrantfile reads it from the environment, so it's never written to the project
+    ENV['SECGEN_LLM_API_KEY'] = arg
   when '--proxmox-post-boot'
     Print.info "Proxmox start all VMs post provision"
     options[:proxmox_post_boot] = true
@@ -977,6 +1214,19 @@ opts.each do |opt, arg|
   when '--retries'
     Print.info "Number of retries to build vms : #{arg}"
     options[:retries] = arg
+  when '--vagrant-timeout'
+    unless arg =~ /\A[1-9][0-9]*\z/
+      Print.err "--vagrant-timeout takes a whole number of minutes, not #{arg}"
+      exit 1
+    end
+    Print.info "Giving up on vagrant up after #{arg} minutes without output"
+    options[:vagrant_timeout] = arg.to_i
+  when '--keep-vms'
+    options[:keepvms] = true
+  when '--keep-dir'
+    options[:keepdir] = true
+  when '--test-base'
+    options[:test_base] = arg
   else
     Print.err "Argument not valid: #{arg}"
     usage
@@ -995,13 +1245,13 @@ end
 case ARGV[0]
 when 'run', 'r'
   project_dir = default_project_dir unless project_dir
-  run(scenario, project_dir, options)
+  test_summary = run(scenario, project_dir, options)
 when 'build-project', 'p'
   project_dir = default_project_dir unless project_dir
   build_config(scenario, project_dir, options)
 when 'build-vms', 'v'
   if project_dir
-    build_vms(scenario, project_dir, options)
+    test_summary = build_vms(scenario, project_dir, options)
   else
     Print.err 'Please specify project directory to read'
     usage
@@ -1042,6 +1292,12 @@ when 'kubevirt-status'
 when 'kubevirt-fetch-bases'
   kubevirt_fetch_bases(options, scenario_given ? scenario : nil, project_dir)
 
+when 'test-scenario', 'test-module'
+  test_command(ARGV[0], ARGV[1], scenario, project_dir, options)
+
+when 'destroy-project'
+  destroy_project_command(project_dir, options)
+
 when 'list-scenarios'
   list_scenarios
   exit 0
@@ -1062,3 +1318,8 @@ else
 end
 
 show_running_time(beginning_time)
+
+# When tests ran: exit 1 if any FAIL, 2 if any SKIP (a SKIP is never a pass).
+if defined?(test_summary) && test_summary.is_a?(Hash)
+  exit(TestResults::EXIT_CODES[test_summary[:status]] || 1)
+end

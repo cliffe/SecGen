@@ -120,6 +120,13 @@ spec:
             - name: cloudinit
               disk:
                 bus: virtio
+          # An absolute pointer, so the mouse tracks the cursor in the VNC console (without
+          # it the guest only has a relative PS/2 mouse). VirtualBox, the bases' origin,
+          # gives VMs a USB tablet by default.
+          inputs:
+            - name: tablet
+              type: tablet
+              bus: usb
           interfaces:
             - name: default
               masquerade: {}

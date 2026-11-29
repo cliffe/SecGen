@@ -95,16 +95,12 @@ ruby secgen.rb kubevirt-fetch-bases                         # every base with a 
 ```
 
 Only a base's own box, published as it is used, is fetched: one with a `<vagrant_box>` and no
-`<virtualbox_warning>` (today Bookworm and Kali). The others' golden images are prepared by
-hand, and a build that needs a missing one stops and says so:
-
-- **Stretch** (`secgen-base-stretch-desktop-kde`): the published `debian_stretch_desktop_kde`
-  1.2 box, plus Vagrant's ed25519 insecure key in `vagrant`'s `authorized_keys` (the box only
-  trusts the legacy RSA key, which current OpenSSH refuses) and DHCP on KubeVirt's NIC name
-  (the box only configures VirtualBox's `enp0s3`, so it boots with no network).
-- **Buster** (`secgen-base-buster-desktop-kde`): there is no Buster box (its `<url>` is the
-  Stretch box as a stand-in). The image is that Stretch image dist-upgraded to Buster from
-  archive.debian.org, the way the Buster oVirt and Proxmox templates were made.
+`<virtualbox_warning>` (today Bookworm and Kali). Buster (`secgen-base-buster-desktop-kde`) has
+no box of its own: its `<url>` is the old Stretch box as a stand-in. Its golden image is that
+Stretch box dist-upgraded to Buster from archive.debian.org, the way the Buster oVirt and
+Proxmox templates were made (plus Vagrant's ed25519 insecure key, which the Stretch box lacks,
+and DHCP on KubeVirt's NIC name). A build that needs a missing Buster image stops and says so.
+(The Stretch and Wheezy bases themselves were removed upstream.)
 
 `--kubevirt-no-fetch-bases` turns the automatic fetch off. An upload that never finished (its
 DataVolume not `Succeeded`) is reported rather than fetched over: delete it to fetch it again.
@@ -207,6 +203,8 @@ ruby secgen.rb --project projects/kv1 --kubevirt-namespace secgen-lab kubevirt-s
 # delete the lab VMs and their root disks, and its networks
 # (golden images are never touched)
 ruby secgen.rb --project projects/kv1 --kubevirt-namespace secgen-lab kubevirt-destroy
+# or, as for the other providers, the same and then the project directory (--keep-dir keeps it)
+ruby secgen.rb --project projects/kv1 destroy-project
 
 # fetch the missing golden images of a scenario's bases ahead of a build (builds do it too;
 # see 'Fetched automatically' above)

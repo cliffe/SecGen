@@ -53,6 +53,7 @@ def usage
    --verbose: Show full Vagrant log output as VMs are being built.
    --keep-vms: test-scenario/test-module: keep the VMs and project after testing, even on PASS.
    --keep-dir: destroy-project: delete the VMs but keep the project directory.
+              (destroy-project also deletes a KubeVirt project's lab: its VMs, disks and networks.)
    --test-base [base]: test-module: base module for the test VM, as modules/bases/<name> or <name>
               (default debian_bookworm_desktop_kde).
 
@@ -858,6 +859,23 @@ end
 # destroy-project: delete a built project's VMs, then the project directory.
 # The Proxmox options are only required for a Proxmox project.
 def destroy_project_command(project_dir, options)
+  # A KubeVirt project has no .vagrant: its VMs, root disks and lab networks are deleted
+  # through the cluster API (kubevirt-destroy), then the project goes unless --keep-dir.
+  if project_dir && File.exist?("#{project_dir}/kubevirt_test_context.json")
+    kubevirt_project!(options, project_dir, 'destroy')
+    begin
+      KubeVirtFunctions.destroy(project_dir, options)
+    rescue StandardError => e
+      Print.err "KubeVirt: could not delete the lab: #{e.message}"
+      Print.err "Keeping #{project_dir} for manual cleanup (re-run destroy-project or kubevirt-destroy)."
+      exit 1
+    end
+    unless options[:keepdir]
+      FileUtils.rm_rf(File.expand_path(project_dir))
+      Print.info "Removed #{project_dir}"
+    end
+    exit 0
+  end
   unless project_dir && File.directory?("#{project_dir}/.vagrant/machines")
     Print.err 'destroy-project needs --project [dir] of a built project (no .vagrant/machines found)'
     exit 1

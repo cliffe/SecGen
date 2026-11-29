@@ -2,17 +2,37 @@
 # Build a single-node RKE2 cluster ready for SecGen's KubeVirt provider, on this machine:
 #   RKE2 (Canal primary CNI + Multus thick + whereabouts), local-path storage, KubeVirt, CDI,
 #   Kube-OVN as a secondary CNI (the `ovn` lab-network backend), and SecGen's golden namespace.
-# Optionally uploads a golden image. See README-KubeVirt-Cluster.md, "Quick start: RKE2".
+# Optionally uploads a golden image, installs a web UI (--ui), and deploys SecGen's
+# development container into the cluster (--dev-container), for a complete dev setup in one go.
+# See README-KubeVirt-Cluster.md, "Quick start: RKE2".
 #
 # Usage: sudo scripts/kubevirt-rke2-setup [options]
 #   --node-ip IP            node address (default: the source address of the default route)
 #   --iface IF              interface Kube-OVN tunnels over (default: the default route's)
 #   --no-kube-ovn           skip Kube-OVN; labs then use the node-local `bridge` backend
 #   --no-storage            skip local-path-provisioner (bring your own clone-capable class)
-#   --configure-ufw         if ufw is active, allow the pod/service CIDRs and RKE2/Geneve ports
+#   --dns IP[,IP]           nameservers for the cluster's DNS to forward to (default: the
+#                           host's, or its network's when the host's are not reachable from
+#                           pods, e.g. Tailscale's MagicDNS or a local stub)
+#   --configure-firewall    if ufw or firewalld is active, let the cluster's own traffic (pod
+#                           and service ranges) through: without it an active host firewall
+#                           typically blocks traffic between pods. Opens nothing to the network.
+#                           (--configure-ufw: the same)
+#   --open-ports            also open the RKE2/Canal/Geneve ports (and 80/443 with --ui) to the
+#                           network, for kubectl from other machines, joining nodes and the UI
 #   --golden-image PATH     upload this disk image (qcow2/raw) as a golden image ...
 #   --golden-name NAME      ... with this PVC name (default secgen-base-bookworm-desktop-kde)
 #   --kubeconfig-out PATH   where to copy the admin kubeconfig (default ~$SUDO_USER/.kube/rke2.yaml)
+#   --ui [headlamp-local|headlamp|rancher]
+#                           install a web UI. headlamp-local (the default): Headlamp with no
+#                           login at http://127.0.0.1:4466, reachable only from this machine
+#                           (but by anyone logged in to it). headlamp / rancher: served at
+#                           https://<ui>.<node-ip>.sslip.io, with a token / password login.
+#                           Rancher is a release candidate (the first to support Kubernetes
+#                           1.37) and wants a few GiB of RAM.
+#   --dev-container         build docker/Dockerfile.dev in the cluster and run it there with
+#                           this checkout mounted (no docker needed); see docker/README.md.
+#                           Its service account is cluster-admin.
 #   -h, --help
 #
 # Versions are pinned below and can be overridden from the environment (RKE2_VERSION=...).
@@ -25,6 +45,13 @@ KUBEVIRT_VERSION=${KUBEVIRT_VERSION:-v1.10.0}
 CDI_VERSION=${CDI_VERSION:-v1.66.1}
 KUBE_OVN_VERSION=${KUBE_OVN_VERSION:-v1.16.20}
 LOCAL_PATH_VERSION=${LOCAL_PATH_VERSION:-v0.0.37}
+# headlamp-local's forwarder from 127.0.0.1:$HEADLAMP_LOCAL_PORT to Headlamp
+SOCAT_IMAGE=${SOCAT_IMAGE:-docker.io/alpine/socat:1.8.1.3}
+HEADLAMP_LOCAL_PORT=${HEADLAMP_LOCAL_PORT:-4466}
+HEADLAMP_VERSION=${HEADLAMP_VERSION:-0.46.0}
+# Rancher 2.15 (the current stable) only supports Kubernetes < 1.37; 2.16 is still an rc
+RANCHER_VERSION=${RANCHER_VERSION:-2.16.0-rc6}
+CERT_MANAGER_VERSION=${CERT_MANAGER_VERSION:-v1.21.3}
 GOLDEN_NS=${GOLDEN_NS:-secgen-bases}
 # RKE2's defaults; Kube-OVN's own (unused, non-primary) ranges are kept clear of them.
 CLUSTER_CIDR=10.42.0.0/16
@@ -33,20 +60,26 @@ OVN_POD_CIDR=10.251.0.0/16
 OVN_POD_GATEWAY=10.251.0.1   # must lie in OVN_POD_CIDR; the chart does not derive it
 OVN_JOIN_CIDR=10.250.0.0/16
 
-NODE_IP='' IFACE='' WITH_OVN=1 WITH_STORAGE=1 WITH_UFW=0
-GOLDEN_IMAGE='' GOLDEN_NAME=secgen-base-bookworm-desktop-kde KUBECONFIG_OUT=''
+NODE_IP='' IFACE='' DNS='' RESOLV_CONF='' WITH_OVN=1 WITH_STORAGE=1 WITH_FW=0 OPEN_PORTS=0
+GOLDEN_IMAGE='' GOLDEN_NAME=secgen-base-bookworm-desktop-kde KUBECONFIG_OUT='' WITH_DEV=0 UI='' UI_HOST=''
+REPO=$(cd "$(dirname "$0")/.." && pwd)
 
 usage() { sed -n '2,/^$/{s/^# \{0,1\}//;p}' "$0"; exit "${1:-0}"; }
 while [[ $# -gt 0 ]]; do
   case $1 in
     --node-ip) NODE_IP=$2; shift ;;
     --iface) IFACE=$2; shift ;;
+    --dns) DNS=$2; shift ;;
     --no-kube-ovn) WITH_OVN=0 ;;
     --no-storage) WITH_STORAGE=0 ;;
-    --configure-ufw) WITH_UFW=1 ;;
+    --configure-firewall|--configure-ufw) WITH_FW=1 ;;
+    --open-ports) OPEN_PORTS=1 ;;
     --golden-image) GOLDEN_IMAGE=$2; shift ;;
     --golden-name) GOLDEN_NAME=$2; shift ;;
     --kubeconfig-out) KUBECONFIG_OUT=$2; shift ;;
+    --dev-container) WITH_DEV=1 ;;
+    --ui) UI=headlamp-local
+          if [[ ${2:-} == headlamp-local || ${2:-} == headlamp || ${2:-} == rancher ]]; then UI=$2; shift; fi ;;
     -h|--help) usage ;;
     *) echo "unknown option: $1" >&2; usage 1 ;;
   esac
@@ -59,7 +92,10 @@ die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 RKE2_DIR=/var/lib/rancher/rke2
 MANIFESTS=$RKE2_DIR/server/manifests
 export KUBECONFIG=/etc/rancher/rke2/rke2.yaml
-export PATH=$RKE2_DIR/bin:$PATH
+ORIG_PATH=$PATH
+# /opt/rke2/bin: where get.rke2.io installs when /usr/local is a mount point (openSUSE's
+# btrfs subvolume), so the version check below finds it there too
+export PATH=$RKE2_DIR/bin:/opt/rke2/bin:/usr/local/bin:$PATH
 k() { kubectl "$@"; }
 
 # Wait until a command succeeds (for objects that do not exist yet, which `kubectl wait` rejects).
@@ -90,41 +126,106 @@ preflight() {
   [[ -z $GOLDEN_IMAGE || -r $GOLDEN_IMAGE ]] || die "cannot read $GOLDEN_IMAGE"
   [[ -z $GOLDEN_IMAGE ]] || command -v qemu-img >/dev/null || die "qemu-img is needed to size the golden image"
   for c in curl tar; do command -v "$c" >/dev/null || die "$c is required"; done
+  ((WITH_DEV == 0)) || [[ -x $REPO/docker/secgen-dev.sh ]] || die "$REPO/docker/secgen-dev.sh is missing"
 
   local route; route=$(ip -4 route get 1.1.1.1)
   [[ -n $NODE_IP ]] || NODE_IP=$(sed -n 's/.* src \([0-9.]*\).*/\1/p' <<<"$route")
   [[ -n $IFACE ]] || IFACE=$(sed -n 's/.* dev \([^ ]*\).*/\1/p' <<<"$route")
   [[ -n $NODE_IP && -n $IFACE ]] || die "could not work out the node IP/interface; pass --node-ip and --iface"
   echo "node ip $NODE_IP, tunnel interface $IFACE"
+  if ((WITH_FW == 0)) && { firewalld_active || ufw_active; }; then
+    echo "WARNING: a host firewall ($(firewalld_active && echo firewalld || echo ufw)) is active and will likely block traffic between pods; re-run with --configure-firewall if pods cannot reach each other"
+  fi
   free -g | awk '/^Mem:/ && $2 < 16 { print "WARNING: " $2 " GiB RAM; a desktop lab VM alone wants 3-4 GiB" }'
+  if [[ $UI == rancher ]]; then
+    free -g | awk '/^Mem:/ && $2 < 24 { print "WARNING: " $2 " GiB RAM; Rancher takes a few GiB of it (--ui headlamp is light)" }'
+  fi
 }
 
-configure_ufw() {
-  ((WITH_UFW)) || return 0
-  if ! { command -v ufw >/dev/null && ufw status | grep -q 'Status: active'; }; then
-    echo "ufw not active; skipping"; return 0
+# Nameservers in a resolv.conf that pods can (usable_ns) or cannot (unusable_ns) reach. Pods
+# are IPv4 only and reach the host's network through NAT, so not loopback, IPv6, or
+# Tailscale's MagicDNS (100.100.100.100, which only answers over the tailnet interface).
+usable_ns() { awk '$1 == "nameserver" && $2 ~ /^[0-9.]+$/ && $2 !~ /^127\./ && $2 != "100.100.100.100" { print $2 }' "$1"; }
+unusable_ns() { awk '$1 == "nameserver" && !($2 ~ /^[0-9.]+$/ && $2 !~ /^127\./ && $2 != "100.100.100.100") { print $2 }' "$1"; }
+
+# CoreDNS forwards to the node's resolv.conf (the kubelet's --resolv-conf). Sets RESOLV_CONF
+# when the host's /etc/resolv.conf will not do; RKE2 then uses it instead.
+pick_resolv_conf() {
+  if [[ -n $DNS ]]; then
+    RESOLV_CONF=/etc/rancher/rke2/resolv.conf
+    mkdir -p /etc/rancher/rke2
+    tr ',' '\n' <<<"$DNS" | sed 's/^/nameserver /' >"$RESOLV_CONF"
+  elif [[ -n $(unusable_ns /etc/resolv.conf) ]]; then
+    # The upstreams behind a local stub or Tailscale: systemd-resolved's, then NetworkManager's
+    local f
+    for f in /run/systemd/resolve/resolv.conf /run/NetworkManager/no-stub-resolv.conf /run/NetworkManager/resolv.conf; do
+      if [[ -r $f && -n $(usable_ns "$f") && -z $(unusable_ns "$f") ]]; then RESOLV_CONF=$f; break; fi
+    done
+    [[ -n $RESOLV_CONF ]] || die "pods cannot use /etc/resolv.conf's nameservers ($(unusable_ns /etc/resolv.conf | paste -sd' ')) and no alternative was found: pass --dns"
+  else
+    return 0
   fi
-  log "ufw: allowing pod/service traffic and RKE2 ports"
-  ufw allow from "$CLUSTER_CIDR" comment 'rke2 pods'
-  ufw allow from "$SERVICE_CIDR" comment 'rke2 services'
-  ufw route allow from "$CLUSTER_CIDR" comment 'rke2 pod egress'
-  ufw allow 6443/tcp comment 'kube-apiserver'
-  ufw allow 9345/tcp comment 'rke2 supervisor (joining nodes)'
-  ufw allow 10250/tcp comment 'kubelet'
-  ufw allow 8472/udp comment 'canal vxlan (between nodes)'
-  ((WITH_OVN)) && ufw allow 6081/udp comment 'kube-ovn geneve (between nodes)'
+  echo "cluster DNS forwards to $(usable_ns "$RESOLV_CONF" | paste -sd' ') ($RESOLV_CONF)"
+}
+
+ufw_active() { command -v ufw >/dev/null && ufw status | grep -q 'Status: active'; }
+firewalld_active() { systemctl is-active -q firewalld 2>/dev/null; }
+
+configure_firewall() {
+  ((WITH_FW || OPEN_PORTS)) || return 0
+  local fw
+  if firewalld_active; then fw=firewalld
+  elif ufw_active; then fw=ufw
+  else echo "neither ufw nor firewalld is active; skipping"; return 0
+  fi
+  local sources=("$CLUSTER_CIDR" "$SERVICE_CIDR") ports=(6443/tcp 9345/tcp 10250/tcp 8472/udp) src port
+  ((WITH_OVN)) && sources+=("$OVN_POD_CIDR" "$OVN_JOIN_CIDR") && ports+=(6081/udp)
+  [[ -z $UI || $UI == headlamp-local ]] || ports+=(80/tcp 443/tcp)
+
+  if ((WITH_FW)); then
+    # Traffic from the cluster's own ranges (pod to pod, pod to host, pod egress) is let
+    # through; firewalld otherwise rejects forwarded traffic that no zone allows. This opens
+    # nothing to the network.
+    log "$fw: trusting the cluster's address ranges (${sources[*]})"
+    for src in "${sources[@]}"; do
+      if [[ $fw == firewalld ]]; then
+        firewall-cmd -q --permanent --zone=trusted --query-source="$src" ||
+          firewall-cmd -q --permanent --zone=trusted --add-source="$src"
+      else
+        ufw allow from "$src" comment 'rke2/secgen cluster range'
+        ufw route allow from "$src" comment 'rke2/secgen cluster range'
+      fi
+    done
+  fi
+  if ((OPEN_PORTS)); then
+    # For other machines: kubectl from elsewhere, joining nodes, and the UI
+    log "$fw: opening ${ports[*]} to the network"
+    for port in "${ports[@]}"; do
+      if [[ $fw == firewalld ]]; then
+        firewall-cmd -q --permanent --query-port="$port" || firewall-cmd -q --permanent --add-port="$port"
+      else
+        ufw allow "$port" comment 'rke2/secgen'
+      fi
+    done
+  fi
+  if [[ $fw == firewalld ]]; then firewall-cmd -q --reload; fi
   return 0
 }
 
 install_rke2() {
   log "RKE2 $RKE2_VERSION"
   mkdir -p /etc/rancher/rke2 "$MANIFESTS"
-  cat >/etc/rancher/rke2/config.yaml <<EOF
+  pick_resolv_conf
+  local cfg=/etc/rancher/rke2/config.yaml new changed=0 was_active=0
+  new=$(cat <<EOF
 # written by SecGen scripts/kubevirt-rke2-setup
 node-ip: $NODE_IP
 cni: [multus, canal]
 write-kubeconfig-mode: "0600"
+${RESOLV_CONF:+resolv-conf: $RESOLV_CONF}
 EOF
+)
+  if [[ ! -f $cfg || $(<"$cfg") != "$new" ]]; then printf '%s\n' "$new" >"$cfg"; changed=1; fi
 
   # Multus thick plugin with namespace isolation (a lab may only attach its own namespace's
   # NetworkAttachmentDefinitions), plus whereabouts for the bridge backend's IPAM.
@@ -146,12 +247,29 @@ spec:
 EOF
 
   if [[ $(rke2 --version 2>/dev/null | awk 'NR==1{print $3}') != "$RKE2_VERSION" ]]; then
-    curl -sfL https://get.rke2.io | INSTALL_RKE2_VERSION=$RKE2_VERSION sh -
+    curl -sSfL --retry 3 https://get.rke2.io | INSTALL_RKE2_VERSION=$RKE2_VERSION sh -
   fi
+  systemctl is-active -q rke2-server.service && was_active=1
   systemctl enable --now rke2-server.service
+  # A running server only reads its config at start
+  if ((changed && was_active)); then
+    echo "config.yaml changed: restarting rke2-server"
+    systemctl restart rke2-server.service
+  fi
   wait_for "the API server" 600 k get --raw /readyz
+  # Straight away, so that if a later step fails the user can look into the cluster
+  export_kubeconfig
   wait_for "the node to be Ready" 600 k wait node --all --for condition=Ready --timeout=5s
   wait_for "Multus" 600 k -n kube-system rollout status ds/rke2-multus --timeout=5s
+  if ((changed && was_active)); then
+    # CoreDNS copied the node's old resolv.conf when it started
+    k -n kube-system rollout restart deploy/rke2-coredns-rke2-coredns
+    k -n kube-system rollout status deploy/rke2-coredns-rke2-coredns --timeout=300s
+  fi
+  # RKE2 keeps its kubectl in $RKE2_DIR/bin; put one on everyone's PATH unless there is one
+  if ! env PATH="$ORIG_PATH" bash -c 'command -v kubectl' >/dev/null; then
+    install -m 755 "$RKE2_DIR/bin/kubectl" /usr/local/bin/kubectl
+  fi
 }
 
 install_storage() {
@@ -184,8 +302,11 @@ install_kubevirt() {
   fi
 
   if ! command -v virtctl >/dev/null || [[ $(virtctl version --client 2>/dev/null) != *"$KUBEVIRT_VERSION"* ]]; then
-    curl -sfL -o /usr/local/bin/virtctl "$kv/virtctl-$KUBEVIRT_VERSION-linux-amd64"
-    chmod 755 /usr/local/bin/virtctl
+    # Via a temp dir: openSUSE's AppArmor profile for curl may not create files in /usr/local/bin
+    local tmp; tmp=$(mktemp -d)
+    curl -sSfL --retry 3 -o "$tmp/virtctl" "$kv/virtctl-$KUBEVIRT_VERSION-linux-amd64"
+    install -m 755 "$tmp/virtctl" /usr/local/bin/virtctl
+    rm -rf "$tmp"
   fi
 }
 
@@ -224,6 +345,10 @@ spec:
       JOIN_CIDR: "$OVN_JOIN_CIDR"
       SVC_CIDR: "$SERVICE_CIDR"
 EOF
+  # An install pod that failed earlier (e.g. before pod DNS worked) may keep failing; a new one
+  # retries cleanly. A finished install's pod is left alone.
+  k -n kube-system delete pod -l job-name=helm-install-kube-ovn --field-selector=status.phase!=Succeeded \
+    --ignore-not-found --wait=false
   wait_for "the Kube-OVN chart to install" 900 k -n kube-system rollout status deploy/kube-ovn-controller --timeout=5s
   for ds in ovs-ovn kube-ovn-cni; do
     k -n kube-system rollout status "ds/$ds" --timeout=600s
@@ -241,12 +366,13 @@ export_kubeconfig() {
   local user=${SUDO_USER:-root} home
   home=$(getent passwd "$user" | cut -d: -f6)
   [[ -n $KUBECONFIG_OUT ]] || KUBECONFIG_OUT=$home/.kube/rke2.yaml
-  log "kubeconfig -> $KUBECONFIG_OUT"
+  echo "kubeconfig -> $KUBECONFIG_OUT (for $user)"
   install -d -m 700 -o "$user" "$(dirname "$KUBECONFIG_OUT")"
   # Rename the generic "default" cluster/user/context so it can be merged with others.
   sed -E 's/^( *(- )?(name|cluster|user|current-context): )default$/\1rke2/' \
     /etc/rancher/rke2/rke2.yaml >"$KUBECONFIG_OUT"
   chown "$user" "$KUBECONFIG_OUT"; chmod 600 "$KUBECONFIG_OUT"
+  KUBECONFIG_WRITTEN=1
 }
 
 upload_golden() {
@@ -270,6 +396,163 @@ upload_golden() {
   return $rc
 }
 
+# A HelmChart for RKE2's helm-controller: helm_chart NAME REPO CHART VERSION NAMESPACE (values on
+# stdin). RKE2 applies a changed manifest a few seconds later, and helm-controller then runs a new
+# helm-install Job, so when the file changes this waits for that Job: otherwise the caller's checks
+# could pass against the release from before the change.
+helm_chart() {
+  local name=$1 file=$MANIFESTS/secgen-$1.yaml new old_job
+  new=$({
+    cat <<EOF
+apiVersion: helm.cattle.io/v1
+kind: HelmChart
+metadata:
+  name: $1
+  namespace: kube-system
+spec:
+  repo: $2
+  chart: $3
+  version: $4
+  targetNamespace: $5
+  createNamespace: true
+  valuesContent: |-
+EOF
+    sed 's/^/    /'
+  })
+  if [[ -f $file && $(<"$file") == "$new" ]]; then return 0; fi
+  old_job=$(k -n kube-system get job "helm-install-$name" -o jsonpath='{.metadata.uid}' 2>/dev/null || true)
+  printf '%s\n' "$new" >"$file"
+  wait_for "the $name chart to install" 900 helm_job_done "$name" "$old_job"
+}
+
+# helm_job_done NAME OLD_UID: a helm-install Job for NAME, other than OLD_UID, has succeeded
+helm_job_done() {
+  local uid ok
+  read -r uid ok < <(kubectl -n kube-system get job "helm-install-$1" \
+    -o jsonpath='{.metadata.uid} {.status.succeeded}{"\n"}' 2>/dev/null) || return 1
+  [[ -n $uid && $uid != "$2" && $ok == 1 ]]
+}
+
+# headlamp-local: no login, and no ingress. Headlamp signs every visitor in as its service account
+# (cluster-admin), so it is served only on this machine's loopback: a small forwarder pod, part of
+# the Headlamp release, holds hostPort 127.0.0.1:$HEADLAMP_LOCAL_PORT (the CNI's portmap plugin,
+# as for Traefik's 80/443) and passes connections to Headlamp's service. Anyone logged in to this
+# machine (and any host-network pod) can therefore open it.
+install_headlamp_local() {
+  helm_chart headlamp https://kubernetes-sigs.github.io/headlamp/ headlamp "$HEADLAMP_VERSION" headlamp <<EOF
+serviceAccount:
+  name: headlamp
+config:
+  unsafeUseServiceAccountToken: true
+ingress:
+  enabled: false
+extraManifests:
+- |
+  apiVersion: apps/v1
+  kind: Deployment
+  metadata:
+    name: headlamp-localhost
+    namespace: {{ .Release.Namespace }}
+  spec:
+    replicas: 1
+    # A host port is held by one pod at a time: a rolling update would wait forever
+    strategy:
+      type: Recreate
+    selector:
+      matchLabels:
+        app: headlamp-localhost
+    template:
+      metadata:
+        labels:
+          app: headlamp-localhost
+      spec:
+        automountServiceAccountToken: false
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 65534
+          runAsGroup: 65534
+          seccompProfile:
+            type: RuntimeDefault
+        containers:
+        - name: socat
+          image: $SOCAT_IMAGE
+          args:
+          - TCP-LISTEN:4466,fork,reuseaddr
+          - TCP:headlamp.{{ .Release.Namespace }}.svc.cluster.local:80
+          ports:
+          - name: http
+            containerPort: 4466
+            hostPort: $HEADLAMP_LOCAL_PORT
+            hostIP: 127.0.0.1
+          readinessProbe:
+            tcpSocket:
+              port: http
+          resources:
+            requests: {cpu: 5m, memory: 8Mi}
+            limits: {memory: 64Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+EOF
+  wait_for "Headlamp" 600 k -n headlamp rollout status deploy/headlamp --timeout=5s
+  wait_for "Headlamp's local forwarder" 600 k -n headlamp rollout status deploy/headlamp-localhost --timeout=5s
+}
+
+install_ui() {
+  [[ -n $UI ]] || return 0
+  log "Web UI: $UI"
+  if [[ $UI == headlamp-local ]]; then install_headlamp_local; return; fi
+  # RKE2's ingress controller (Traefik) serves it on the node's ports 80/443
+  wait_for "an IngressClass (RKE2's Traefik)" 600 bash -c '[[ -n $(kubectl get ingressclass -o name) ]]'
+  local class
+  class=$(k get ingressclass -o jsonpath='{range .items[?(@.metadata.annotations.ingressclass\.kubernetes\.io/is-default-class=="true")]}{.metadata.name}{"\n"}{end}' | head -1)
+  [[ -n $class ]] || class=$(k get ingressclass -o jsonpath='{.items[0].metadata.name}')
+  # sslip.io resolves NAME.<ip>.sslip.io to <ip>, so no DNS setup is needed (TLS is self-signed)
+  UI_HOST=$UI.$NODE_IP.sslip.io
+
+  if [[ $UI == headlamp ]]; then
+    helm_chart headlamp https://kubernetes-sigs.github.io/headlamp/ headlamp "$HEADLAMP_VERSION" headlamp <<EOF
+serviceAccount:
+  name: headlamp
+ingress:
+  enabled: true
+  ingressClassName: $class
+  hosts:
+  - host: $UI_HOST
+    paths:
+    - path: /
+      type: ImplementationSpecific
+  tls:
+  - hosts: [$UI_HOST]
+EOF
+    wait_for "Headlamp" 600 k -n headlamp rollout status deploy/headlamp --timeout=5s
+  else
+    # Rancher's ingress certificate is issued by cert-manager
+    helm_chart cert-manager https://charts.jetstack.io cert-manager "$CERT_MANAGER_VERSION" cert-manager <<EOF
+crds:
+  enabled: true
+EOF
+    wait_for "cert-manager" 600 k -n cert-manager rollout status deploy/cert-manager-webhook --timeout=5s
+    # The bootstrap password is generated by the chart (secret cattle-system/bootstrap-secret)
+    helm_chart rancher https://releases.rancher.com/server-charts/latest rancher "$RANCHER_VERSION" cattle-system <<EOF
+hostname: $UI_HOST
+replicas: 1
+ingress:
+  ingressClassName: $class
+EOF
+    wait_for "Rancher" 1200 k -n cattle-system rollout status deploy/rancher --timeout=5s
+  fi
+}
+
+deploy_dev_container() {
+  ((WITH_DEV)) || return 0
+  log "SecGen development container (namespace secgen-dev)"
+  # Commands in the pod run as the invoking user, so the mounted checkout keeps its owner
+  HOST_UID=${SUDO_UID:-0} HOST_GID=${SUDO_GID:-0} "$REPO/docker/secgen-dev.sh" start
+}
+
 check() {
   log "Checks"
   local fail=0 kvm first
@@ -285,20 +568,35 @@ check() {
   if ((WITH_STORAGE)); then
     echo "     local-path clone strategy: $(k get storageprofile local-path -o jsonpath='{.status.cloneStrategy}')"
   fi
+  if [[ $UI == headlamp-local ]]; then
+    ck "Headlamp answers at http://127.0.0.1:$HEADLAMP_LOCAL_PORT" curl -sf -o /dev/null "http://127.0.0.1:$HEADLAMP_LOCAL_PORT/"
+    ck "Headlamp has no ingress" test -z "$(k -n headlamp get ingress -o name)"
+    ck "Headlamp is not served on $NODE_IP:$HEADLAMP_LOCAL_PORT" bash -c "! curl -s -m 3 -o /dev/null http://$NODE_IP:$HEADLAMP_LOCAL_PORT/"
+  elif [[ -n $UI ]]; then
+    ck "$UI answers at https://$UI_HOST" curl -skf -o /dev/null --resolve "$UI_HOST:443:$NODE_IP" "https://$UI_HOST/"
+  fi
+  if ((WITH_DEV)); then ck "development container running" k -n secgen-dev rollout status deploy/secgen-dev --timeout=5s; fi
   if [[ -n $GOLDEN_IMAGE ]]; then ck "golden image $GOLDEN_NS/$GOLDEN_NAME" k -n "$GOLDEN_NS" get pvc "$GOLDEN_NAME"; fi
   return $fail
 }
 
-preflight
-configure_ufw
-install_rke2
-install_storage
-install_kubevirt
-install_kube_ovn
-secgen_objects
-export_kubeconfig
-upload_golden
-check
+# Say where it stopped: with set -e, a failing kubectl/curl otherwise just ends the script
+STEP='' KUBECONFIG_WRITTEN=0
+on_exit() {
+  local rc=$?
+  ((rc != 0)) && [[ -n $STEP ]] || return 0
+  printf '\nSetup stopped in step "%s" (exit %d). Fix the cause and re-run: finished steps are skipped or re-applied harmlessly.\n' "$STEP" "$rc" >&2
+  if ((KUBECONFIG_WRITTEN)); then
+    printf 'To look into the cluster: KUBECONFIG=%s kubectl get pods -A\n' "$KUBECONFIG_OUT" >&2
+  fi
+}
+trap on_exit EXIT
+
+for STEP in preflight configure_firewall install_rke2 install_storage install_kubevirt install_kube_ovn \
+            secgen_objects install_ui upload_golden deploy_dev_container check; do
+  "$STEP"
+done
+STEP=''
 
 cat <<EOF
 
@@ -307,3 +605,28 @@ Cluster ready. To build a lab:
   ruby secgen.rb -s scenarios/examples/network_examples/networks_default.xml \\
     --kubevirt-namespace secgen-lab --kubevirt-create-namespace run
 EOF
+if ((WITH_DEV)); then cat <<EOF
+
+or from the development container (with that KUBECONFIG):
+  docker/secgen-dev.sh shell
+  docker/secgen-dev.sh run -s scenarios/examples/network_examples/networks_default.xml \\
+    --kubevirt-namespace secgen-lab --kubevirt-create-namespace
+EOF
+fi
+if [[ $UI == headlamp-local ]]; then cat <<EOF
+
+Headlamp: http://127.0.0.1:$HEADLAMP_LOCAL_PORT (no login; only reachable from this machine)
+EOF
+elif [[ $UI == headlamp ]]; then cat <<EOF
+
+Headlamp: https://$UI_HOST (self-signed certificate). Sign in with a token, which is
+cluster-admin: KUBECONFIG=$KUBECONFIG_OUT kubectl -n headlamp create token headlamp
+EOF
+elif [[ $UI == rancher ]]; then cat <<EOF
+
+Rancher: https://$UI_HOST (self-signed certificate). Sign in as admin, with the bootstrap
+password (Rancher asks you to change it) from:
+  KUBECONFIG=$KUBECONFIG_OUT kubectl -n cattle-system get secret bootstrap-secret \\
+    -o go-template='{{.data.bootstrapPassword|base64decode}}{{"\\n"}}'
+EOF
+fi

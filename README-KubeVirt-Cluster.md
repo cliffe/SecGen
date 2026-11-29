@@ -160,6 +160,7 @@ everything above, so you can build labs without first designing a cluster. It in
 | KubeVirt, CDI | operator manifests (server-side apply) | the `local-path` StorageProfile is patched to RWO/Filesystem |
 | Kube-OVN, non-primary | an RKE2 `HelmChart` with the values from step 5 below | skip with `--no-kube-ovn` |
 | `virtctl` | release binary in `/usr/local/bin` | |
+| Headlamp, or Rancher (+ cert-manager) | `--ui [headlamp-local\|headlamp\|rancher]`, RKE2 `HelmChart`s | optional; see below |
 
 and the `secgen-bases` namespace, then optionally uploads a golden image and runs the checks
 from [Checking the cluster](#checking-the-cluster).
@@ -173,15 +174,44 @@ ruby secgen.rb -s scenarios/examples/network_examples/networks_default.xml \
 ```
 
 `--help` lists the options (node IP and tunnel interface, skipping Kube-OVN or storage, opening
-ufw, where to write the kubeconfig). Versions are pinned at the top of the script and can be
-overridden from the environment (`KUBE_OVN_VERSION=... sudo -E ...`). It is safe to re-run.
+ufw, where to write the kubeconfig). `--dev-container` also builds SecGen's KubeVirt development
+container and runs it in the cluster with this checkout mounted, for a complete dev setup from
+one script, with no Docker needed: then `docker/secgen-dev.sh shell` (see [docker/README.md](docker/README.md)).
+
+`--ui` adds a web UI; the script prints how to open it when it finishes:
+
+- **Headlamp, local** (`--ui`, or `--ui headlamp-local`): a single small pod with **no login**,
+  at `http://127.0.0.1:4466` (`HEADLAMP_LOCAL_PORT`), always on: a tiny forwarder pod in the
+  Headlamp release (`alpine/socat`) holds that port on this machine's loopback only, the way
+  Traefik holds 80/443. Headlamp acts as its own cluster-admin service account for every visitor,
+  so anyone logged in to this machine (and any host-network pod) can use it as cluster-admin:
+  fine on a single-user machine, not on a shared one (use `--ui headlamp` there). KubeVirt's
+  objects show up as custom resources.
+- **Headlamp, served** (`--ui headlamp`): the same, at `https://headlamp.<node-ip>.sslip.io`
+  through RKE2's Traefik (sslip.io resolves that name to the node's address, so no DNS setup is
+  needed; the certificate is self-signed), with a service-account token to sign in
+  (`kubectl -n headlamp create token headlamp`; it is cluster-admin). For use from other
+  machines, with `--open-ports`.
+- **Rancher** (`--ui rancher`): the fuller management UI, plus cert-manager, at
+  `https://rancher.<node-ip>.sslip.io`. It wants a few GiB of RAM on top of the labs, and takes
+  several minutes to come up. The current stable Rancher (2.15) does not support Kubernetes
+  1.37, so the script installs the 2.16 release candidate (`RANCHER_VERSION` to override); move
+  to 2.16.0 once it is released.
+
+Versions are pinned at the top of the script and can be overridden from the environment
+(`KUBE_OVN_VERSION=... sudo -E ...`). It is safe to re-run.
 
 Things the script deliberately does not do:
 
-- **Firewall.** A host firewall that drops forwarded or pod-sourced traffic breaks pods reaching
-  the API server and lab VMs reaching their package mirrors. With ufw, `--configure-ufw` allows
-  `10.42.0.0/16` (pods), `10.43.0.0/16` (services), routed pod egress, and the RKE2 / Canal /
-  Geneve ports; with another firewall, allow the same yourself.
+- **Firewall, unless asked.** A host firewall that drops forwarded or pod-sourced traffic breaks
+  pods reaching each other and the API server, and lab VMs reaching their package mirrors. The
+  script warns when ufw or firewalld is active; `--configure-firewall` then lets the cluster's own
+  traffic through, opening nothing to the network: `10.42.0.0/16` (pods), `10.43.0.0/16`
+  (services) and Kube-OVN's `10.250.0.0/16` and `10.251.0.0/16` become sources of firewalld's
+  `trusted` zone (firewalld is the default on openSUSE, Fedora and RHEL), or are allowed, routed
+  too, by ufw. `--open-ports` separately opens the RKE2 / Canal / Geneve ports (and 80/443 with
+  `--ui`) to the network, which only other machines need: remote `kubectl`, joining nodes, the
+  UI from elsewhere. With another firewall, allow the same yourself.
 - **Egress policy** for finished labs ([Egress for labs](#egress-for-labs)): Canal enforces plain
   `NetworkPolicy`, so write one per lab namespace.
 - **More nodes.** To grow it, join agents the usual RKE2 way, on each new node:

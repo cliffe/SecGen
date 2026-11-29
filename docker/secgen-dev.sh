@@ -303,7 +303,9 @@ case "${1:-}" in
   stop) $do_stop ;;
   shell) $do_exec bash ;;
   build) [ -n "$do_build" ] || die "build is --docker only (start builds the image in the cluster)"; $do_build ;;
-  run|r|build-project|p|build-vms|v|list-scenarios|list-projects|delete-all-projects|-*)
+  # secgen.rb's commands (and its options, which may come first)
+  run|r|build-project|p|build-vms|v|create-forensic-image|*-post-build|kubevirt-*|\
+  list-scenarios|list-projects|delete-all-projects|-*)
     $do_exec ruby secgen.rb "$@" ;;
   *) $do_exec "$@" ;;
 esac

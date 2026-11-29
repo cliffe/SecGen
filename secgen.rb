@@ -100,6 +100,9 @@ def usage
    --kubevirt-create-namespace: Create the namespace (with a quota and clone access to the
               golden images) if it does not exist
    --kubevirt-halt: Halt the VMs after provisioning (runStrategy Halted)
+   --kubevirt-no-fetch-bases: Do not fetch missing golden images: by default a missing one is
+              fetched from its base's Vagrant box (downloaded, verified, converted and uploaded
+              to the golden namespace; needs curl, tar and qemu-img). See kubevirt-fetch-bases.
    --kubevirt-image-size [size]: Size of the cloned root disk (e.g. 34Gi). Must be at least
               the golden image's size. Default is to read it from the cluster.
    --kubevirt-placement [placement]: Where a lab's VMs go: 'spread' (default; over the
@@ -125,6 +128,10 @@ def usage
               KubeVirt has no Vagrant plugin, so SecGen drives the build itself.
    kubevirt-destroy: deletes the lab's VMs and their root disks (never the golden images)
    kubevirt-status: prints the phase and address of each VM in the project's lab
+   kubevirt-fetch-bases: fetches the golden images that are missing: those of a scenario's
+              bases (with --scenario), of a project's VMs (with --project), or else of every
+              base that has a KubeVirt image (skipping those prepared by hand). Builds fetch
+              missing ones themselves.
    create-forensic-image: Builds forensic images from a previously generated project
               (can be used in combination with --project [dir])
    list-scenarios: Lists all scenarios that can be used with the --scenario option
@@ -136,7 +143,8 @@ end
 
 # Builds the vagrant configuration file based on a scenario file
 # @return build_number [Integer] Current project's build number
-def build_config(scenario, out_dir, options)
+# Read a scenario and resolve its systems' modules (the randomisation), as for a project build
+def resolve_systems(scenario, options)
   Print.info 'Reading configuration file for virtual machines you want to create...'
   # read the scenario file describing the systems, which contain vulnerabilities, services, etc
   # this returns an array/hashes structure
@@ -161,6 +169,11 @@ def build_config(scenario, out_dir, options)
     system.module_selections = system.resolve_module_selection(all_available_modules, options)
     system
   }
+  systems
+end
+
+def build_config(scenario, out_dir, options)
+  systems = resolve_systems(scenario, options)
   warn_virtualbox_bases(systems, options)
   # Scenario network settings the KubeVirt provider cannot honour are named rather than silently
   # dropped. The networks themselves do become interfaces (lib/helpers/kubevirt.rb).
@@ -457,6 +470,28 @@ rescue StandardError => e
 end
 
 # Prints the phase and pod-network address of each VM of a KubeVirt project.
+# The golden images of a scenario's bases, a project's VMs, or every base with a KubeVirt image
+def kubevirt_fetch_bases(options, scenario, project_dir)
+  bases = if project_dir
+            kubevirt_project!(options, project_dir, 'fetch the golden images of')
+            nil
+          elsif scenario
+            resolve_systems(scenario, options).map { |system|
+              system.module_selections.find { |mod| mod.module_type == 'base' }
+            }.compact
+          else
+            ModuleReader.read_bases
+          end
+  if bases.nil?
+    KubeVirtFunctions.fetch_project_bases(project_dir, options)
+  else
+    KubeVirtFunctions.fetch_bases(bases, options, all_bases: scenario.nil?)
+  end
+rescue KubeVirtFunctions::BuildError => e
+  Print.err e.message
+  exit 1
+end
+
 def kubevirt_status(options, project_dir)
   kubevirt_project!(options, project_dir, 'report on')
   KubeVirtFunctions.status(project_dir, options)
@@ -711,6 +746,7 @@ opts = GetoptLong.new(
     ['--kubevirt-create-namespace', GetoptLong::NO_ARGUMENT],
     ['--kubevirt-halt', GetoptLong::NO_ARGUMENT],
     ['--kubevirt-image-size', GetoptLong::REQUIRED_ARGUMENT],
+    ['--kubevirt-no-fetch-bases', GetoptLong::NO_ARGUMENT],
     ['--kubevirt-placement', GetoptLong::REQUIRED_ARGUMENT],
     ['--kubevirt-lab-network', GetoptLong::REQUIRED_ARGUMENT],
     ['--esxiuser', GetoptLong::REQUIRED_ARGUMENT],
@@ -724,6 +760,7 @@ opts = GetoptLong.new(
 )
 
 scenario = SCENARIO_XML
+scenario_given = false
 project_dir = nil
 options = {}
 
@@ -735,6 +772,7 @@ opts.each do |opt, arg|
     usage
   when '--scenario'
     scenario = arg;
+    scenario_given = true
   when '--project'
     project_dir = arg;
   when '--prefix'
@@ -872,6 +910,9 @@ opts.each do |opt, arg|
   when '--kubevirt-image-size'
     Print.info "KubeVirt cloned disk size : #{arg}"
     options[:kubevirtimagesize] = arg
+  when '--kubevirt-no-fetch-bases'
+    Print.info 'KubeVirt: not fetching missing golden images'
+    options[:kubevirtnofetch] = true
   when '--kubevirt-placement'
     Print.info "KubeVirt lab placement : #{arg} (spread, compact, or a node name)"
     options[:kubevirtplacement] = arg
@@ -997,6 +1038,9 @@ when 'kubevirt-destroy'
 
 when 'kubevirt-status'
   kubevirt_status(options, project_dir)
+
+when 'kubevirt-fetch-bases'
+  kubevirt_fetch_bases(options, scenario_given ? scenario : nil, project_dir)
 
 when 'list-scenarios'
   list_scenarios

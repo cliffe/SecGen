@@ -392,6 +392,21 @@ class KubeVirt
     end
   end
 
+  # A kubectl port-forward to a Service (e.g. CDI's upload proxy) for the duration of the
+  # block, which is given the local port.
+  def with_service_port_forward(service_namespace, service, service_port, wait: 30)
+    local_port = free_port
+    pid = Process.spawn(cli_env, kubectl_cmd.to_s, '--namespace', service_namespace.to_s, 'port-forward',
+                        "svc/#{service}", "#{local_port}:#{service_port}", out: File::NULL, err: File::NULL)
+    begin
+      wait_until("port-forward to #{service_namespace}/#{service}:#{service_port} to come up",
+                 timeout: wait, interval: 1) { tcp_open?('127.0.0.1', local_port, 1) }
+      yield local_port
+    ensure
+      terminate(pid)
+    end
+  end
+
   def terminate(pid)
     return if pid.nil?
 

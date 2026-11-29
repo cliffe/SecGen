@@ -27,6 +27,9 @@ name=${SECGEN_CONTAINER:-secgen-dev}
 k8s_ns=${SECGEN_DEV_NAMESPACE:-secgen-dev}
 host_uid=${HOST_UID:-$(id -u)}
 host_gid=${HOST_GID:-$(id -g)}
+# Golden image boxes that SecGen downloads (lib/helpers/kubevirt_golden.rb), kept on the host
+# so a new container does not download them again: the host user's ~/.cache/secgen/boxes
+box_cache=${SECGEN_BOX_CACHE_HOST:-$(getent passwd "$host_uid" | cut -d: -f6)/.cache/secgen/boxes}
 BUILDKIT_VERSION=${BUILDKIT_VERSION:-v0.35.1}
 # RKE2's containerd and its ctr, on the node (the BuildKit Job mounts them)
 RKE2_BIN=/var/lib/rancher/rke2/bin
@@ -182,8 +185,15 @@ EOF
   }
 }
 
+# The box cache, owned by the host user (who the commands in the container run as)
+make_box_cache() {
+  mkdir -p "$box_cache"
+  if [ "$(id -u)" = 0 ]; then chown "$host_uid:$host_gid" "$box_cache" "$(dirname "$box_cache")"; fi
+}
+
 k8s_start() {
   local img; img=$(image)
+  make_box_cache
   k8s_base
   k8s_build "$img"
   kubectl apply -f - <<EOF
@@ -219,11 +229,14 @@ spec:
         volumeMounts:
         - {name: checkout, mountPath: /secgen}
         - {name: home, mountPath: /home/secgen}
+        - {name: box-cache, mountPath: /home/secgen/.cache/secgen/boxes}
       volumes:
       - name: checkout
         hostPath: {path: "$repo", type: Directory}
       - name: home
         emptyDir: {}
+      - name: box-cache
+        hostPath: {path: "$box_cache", type: Directory}
 EOF
   kubectl -n "$k8s_ns" rollout status deploy/secgen-dev --timeout=300s
 }
@@ -268,6 +281,7 @@ start() {
   build
   "$b" rm -f "$name" >/dev/null 2>&1 || true
   mkdir -p "$HOME/.kube"
+  make_box_cache
   # Rootless podman: map the host user to itself, or files written to the checkout would
   # belong to a subordinate uid
   if [ "$b" = podman ] && [ "$(id -u)" != 0 ]; then userns=(--userns=keep-id); fi
@@ -275,6 +289,7 @@ start() {
     -e HOST_UID="$host_uid" -e HOST_GID="$host_gid" \
     -e KUBECONFIG=/home/secgen/.kube/config:/home/secgen/.kube/rke2.yaml \
     -v "$repo":/secgen -v "$HOME/.kube":/home/secgen/.kube \
+    -v "$box_cache":/home/secgen/.cache/secgen/boxes \
     "$img" sleep infinity >/dev/null
   echo "secgen-dev: container '$name' started ($img)"
 }

@@ -12,6 +12,7 @@ require_relative 'constants'
 require_relative 'print'
 require_relative 'network'
 require_relative 'kubevirt_connection'
+require_relative 'kubevirt_golden'
 
 # The KubeVirt provider.
 #
@@ -314,6 +315,18 @@ class KubeVirtFunctions
     plan = lab_network_plan(systems, options)
     write_lab_networks(out_dir, plan, options)
 
+    # Missing golden images are fetched from the bases' boxes now, because their sizes are read
+    # next. With --kubevirt-image-size the project can be generated without the cluster, and
+    # kubevirt-build fetches them instead.
+    if options[:kubevirtimagesize].to_s.empty?
+      begin
+        ensure_golden_images(systems.to_h { |system| golden_image_and_reference(system) }, options, transport)
+      rescue BuildError => e
+        Print.err e.message
+        exit 1
+      end
+    end
+
     systems.each_with_index do |system, index|
       vm = vm_name(system.name)
       begin
@@ -332,6 +345,8 @@ class KubeVirtFunctions
         'hostname' => system.get_hostname,
         'golden_image' => golden_image,
         'golden_namespace' => golden_namespace(options),
+        # Where the golden image comes from, so kubevirt-build can fetch it if it is missing
+        'golden_box' => golden_image_and_reference(system).last,
         'disk_size' => disk_size,
         'cpus' => cpus(options),
         'memory' => system.memory.to_s,
@@ -385,6 +400,107 @@ class KubeVirtFunctions
                         "(see 'Preparing golden images' in README-KubeVirt.md)"
     end
     image
+  end
+
+  # [golden image, box reference] for a system: the reference (see KubeVirtGolden.box_reference)
+  # is nil when the base names no box to fetch the image from.
+  def self.golden_image_and_reference(system)
+    image = golden_image_for(system)
+    base_module = system.module_selections.find { |mod| mod.module_type == 'base' }
+    [image, KubeVirtGolden.box_reference(base_module)]
+  end
+
+  # Fetch every golden image in `wanted` ({image => box reference or nil}) that the golden
+  # namespace does not have, unless --kubevirt-no-fetch-bases.
+  def self.ensure_golden_images(wanted, options, transport)
+    namespace = golden_namespace(options)
+    wanted.each do |image, reference|
+      next if golden_image_present?(transport, namespace, image)
+
+      if options[:kubevirtnofetch]
+        raise BuildError, "golden image #{namespace}/#{image} does not exist, and --kubevirt-no-fetch-bases " \
+                          "is set: upload it yourself (see 'Preparing golden images' in README-KubeVirt.md)"
+      end
+      if reference.nil?
+        raise BuildError, "golden image #{namespace}/#{image} does not exist, and its base names no box " \
+                          "to fetch it from: upload it yourself (see 'Preparing golden images' in README-KubeVirt.md)"
+      end
+      unless reference['not_fetchable'].to_s.empty?
+        raise BuildError, "golden image #{namespace}/#{image} does not exist, and it is not fetched " \
+                          "automatically: #{reference['not_fetchable']}. Prepare it by hand (see 'Preparing " \
+                          "golden images' in README-KubeVirt.md)"
+      end
+      ensure_golden_namespace(transport, namespace)
+      KubeVirtGolden.fetch(image, namespace, reference, transport)
+    end
+  rescue KubeVirtGolden::FetchError, KubeVirt::TransportError => e
+    raise BuildError, "cannot fetch a golden image: #{e.message}"
+  end
+
+  # Is the golden image there and usable? An upload that never finished (its DataVolume not
+  # Succeeded) is neither: it is reported rather than fetched over.
+  def self.golden_image_present?(transport, namespace, image)
+    dv_phase = transport.kubectl(['get', 'datavolume', image, '--namespace', namespace, '--ignore-not-found',
+                                  '-o', 'jsonpath={.status.phase}'], false, timeout: 60).strip
+    if !dv_phase.empty? && dv_phase != 'Succeeded'
+      raise BuildError, "golden image #{namespace}/#{image} exists but is not ready (DataVolume phase " \
+                        "#{dv_phase}): wait for it, or delete it to fetch it again " \
+                        "(kubectl -n #{namespace} delete datavolume #{image})"
+    end
+    !transport.kubectl(['get', 'pvc', image, '--namespace', namespace, '--ignore-not-found',
+                        '-o', 'jsonpath={.metadata.name}'], false, timeout: 60).strip.empty?
+  end
+
+  def self.ensure_golden_namespace(transport, namespace)
+    exists = !transport.kubectl(['get', 'namespace', namespace, '--ignore-not-found',
+                                 '-o', 'jsonpath={.metadata.name}'], false, timeout: 60).strip.empty?
+    return if exists
+
+    Print.info "KubeVirt: creating the golden image namespace '#{namespace}'"
+    transport.kubectl(['create', 'namespace', namespace], false)
+  end
+
+  # kubevirt-fetch-bases: fetch the golden images of these base modules (missing ones only).
+  def self.fetch_bases(base_modules, options, all_bases: false)
+    wanted = {}
+    base_modules.each do |base|
+      image = (base.attributes['kubevirt_image'] || []).first.to_s
+      next if image.empty?
+
+      wanted[image] ||= KubeVirtGolden.box_reference(base)
+    end
+    raise BuildError, 'none of these bases has a KubeVirt image (<kubevirt_image>)' if wanted.empty?
+
+    transport = self.transport(options)
+    namespace = golden_namespace(options)
+    present, missing = wanted.keys.partition { |image| golden_image_present?(transport, namespace, image) }
+    present.each { |image| Print.std "KubeVirt: #{namespace}/#{image} already exists" }
+    # Every base (no scenario or project given): skip, rather than fail on, the ones whose images
+    # are prepared by hand. A scenario's or project's bases are all needed, so they are not skipped.
+    skipped = []
+    if all_bases
+      skipped = missing.reject { |image| wanted[image].nil? || wanted[image]['not_fetchable'].to_s.empty? }
+      skipped.each do |image|
+        Print.err "KubeVirt: skipping #{namespace}/#{image}: #{wanted[image]['not_fetchable']}"
+      end
+      missing -= skipped
+    end
+    ensure_golden_images(wanted.slice(*missing), options.merge(kubevirtnofetch: false), transport)
+    Print.info "KubeVirt: #{missing.size} golden image(s) fetched, #{present.size} already present" \
+               "#{skipped.empty? ? '' : ", #{skipped.size} to prepare by hand (README-KubeVirt.md)"}"
+    true
+  end
+
+  # kubevirt-fetch-bases --project: the golden images the project's VMs clone.
+  def self.fetch_project_bases(project_dir, options)
+    vms = vm_metadata(project_dir)
+    raise BuildError, "no generated KubeVirt VMs found in #{project_dir}/kubevirt" if vms.empty?
+
+    transport = self.transport(options)
+    ensure_golden_images(vms.to_h { |meta| [meta['golden_image'], meta['golden_box']] },
+                         options.merge(kubevirtnofetch: false), transport)
+    Print.info 'KubeVirt: the project\'s golden images are all present'
+    true
   end
 
   # The size of the DataVolume that clones the golden image. A clone may not be smaller
@@ -777,6 +893,8 @@ class KubeVirtFunctions
 
     transport = self.transport(options)
     Print.info "KubeVirt: using namespace '#{transport.namespace}'"
+    # Projects generated with --kubevirt-image-size, or whose golden image has gone since
+    ensure_golden_images(vms.to_h { |meta| [meta['golden_image'], meta['golden_box']] }, options, transport)
     ensure_lab_namespace(transport, options)
     # The lab's networks come first: a VM referencing a NetworkAttachmentDefinition that does not
     # exist yet never gets its networking set up, and the subnet check has to run before anything

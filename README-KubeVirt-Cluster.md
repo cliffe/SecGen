@@ -11,13 +11,13 @@ should work, but they are the ones known to.
 | component | role | tested |
 |---|---|---|
 | Kubernetes | | 1.37 |
-| KubeVirt | runs the lab VMs | v1.9.0 |
+| KubeVirt | runs the lab VMs | v1.9.0, v1.10.0 |
 | CDI (Containerized Data Importer) | uploads golden images, clones lab root disks | v1.66.1 |
-| a CSI storage class | lab root disks; must support cloning | Rook-Ceph RBD |
-| Multus (thick plugin) | attaches lab networks as extra interfaces | v4.3.1 |
-| Kube-OVN, as a **secondary** CNI | lab networks that span nodes (`ovn` backend) | v1.16.14 |
+| a CSI storage class | lab root disks; must support cloning | Rook-Ceph RBD; local-path (one node) |
+| Multus (thick plugin) | attaches lab networks as extra interfaces | v4.3.1, v4.3.2 (RKE2) |
+| Kube-OVN, as a **secondary** CNI | lab networks that span nodes (`ovn` backend) | v1.16.14, v1.16.20 |
 | bridge CNI + whereabouts | node-local lab networks (`bridge` backend), if no Kube-OVN | whereabouts v0.9.4 |
-| a primary CNI with NetworkPolicy | pod network, egress control for labs | Cilium 1.20.2 |
+| a primary CNI with NetworkPolicy | pod network, egress control for labs | Cilium 1.20.2; Canal (RKE2 v1.37.2+rke2r1) |
 
 ## What the cluster must provide
 
@@ -147,6 +147,68 @@ Anything several labs use (an LLM gateway for chatbot scenarios, a package mirro
 once, outside SecGen, and handed to scenarios through ordinary module inputs - the same way as on
 any other provider. Do not deploy them per lab.
 
+## Quick start: RKE2 on one machine
+
+`scripts/kubevirt-rke2-setup` turns one Linux machine with `/dev/kvm` into a cluster with
+everything above, so you can build labs without first designing a cluster. It installs:
+
+| component | how | notes |
+|---|---|---|
+| RKE2 | `get.rke2.io`, `cni: [multus, canal]` | Canal (Calico policy + flannel) is the primary CNI |
+| Multus (thick) + whereabouts | RKE2's bundled `rke2-multus` chart, via a `HelmChartConfig` | `namespaceIsolation: true` |
+| local-path-provisioner | release manifest, made the default StorageClass | node-local; clones are host-assisted copies |
+| KubeVirt, CDI | operator manifests (server-side apply) | the `local-path` StorageProfile is patched to RWO/Filesystem |
+| Kube-OVN, non-primary | an RKE2 `HelmChart` with the values from step 5 below | skip with `--no-kube-ovn` |
+| `virtctl` | release binary in `/usr/local/bin` | |
+
+and the `secgen-bases` namespace, then optionally uploads a golden image and runs the checks
+from [Checking the cluster](#checking-the-cluster).
+
+```bash
+# the machine must not run k3s, another Kubernetes, or a host Open vSwitch
+sudo scripts/kubevirt-rke2-setup --golden-image /path/to/bookworm.qcow2
+export KUBECONFIG=~/.kube/rke2.yaml
+ruby secgen.rb -s scenarios/examples/network_examples/networks_default.xml \
+  --kubevirt-namespace secgen-lab --kubevirt-create-namespace run
+```
+
+`--help` lists the options (node IP and tunnel interface, skipping Kube-OVN or storage, opening
+ufw, where to write the kubeconfig). Versions are pinned at the top of the script and can be
+overridden from the environment (`KUBE_OVN_VERSION=... sudo -E ...`). It is safe to re-run.
+
+Things the script deliberately does not do:
+
+- **Firewall.** A host firewall that drops forwarded or pod-sourced traffic breaks pods reaching
+  the API server and lab VMs reaching their package mirrors. With ufw, `--configure-ufw` allows
+  `10.42.0.0/16` (pods), `10.43.0.0/16` (services), routed pod egress, and the RKE2 / Canal /
+  Geneve ports; with another firewall, allow the same yourself.
+- **Egress policy** for finished labs ([Egress for labs](#egress-for-labs)): Canal enforces plain
+  `NetworkPolicy`, so write one per lab namespace.
+- **More nodes.** To grow it, join agents the usual RKE2 way, on each new node:
+
+  ```bash
+  sudo mkdir -p /etc/rancher/rke2
+  # server: https://<first node>:9345, token: from /var/lib/rancher/rke2/server/node-token there
+  sudoedit /etc/rancher/rke2/config.yaml
+  curl -sfL https://get.rke2.io | sudo INSTALL_RKE2_TYPE=agent INSTALL_RKE2_VERSION=<same> sh -
+  sudo systemctl enable --now rke2-agent
+  ```
+
+  Kube-OVN and Multus follow automatically (DaemonSets). Two things do not: `local-path` volumes
+  live on one node, so move to a replicated, clone-capable class (Longhorn, Rook-Ceph) before
+  spreading labs; and three server nodes, not one, give etcd and `ovn-central` a quorum.
+
+To remove it all: `sudo /usr/local/bin/rke2-uninstall.sh` (deletes every VM and volume).
+
+### Why RKE2 rather than k3s
+
+Both work - SecGen only uses `kubectl`, `virtctl` and standard APIs - but k3s keeps its CNI
+directories under `/var/lib/rancher/k3s/...`, which Multus, whereabouts and Kube-OVN all assume
+are `/etc/cni/net.d` and `/opt/cni/bin`. On k3s you have to point Multus's
+`multusAutoconfigDir` at k3s's `net.d`, move whereabouts' host paths, and symlink
+`/etc/cni/net.d/whereabouts.d` for whereabouts' default config lookup. RKE2 uses the standard
+paths and ships Multus and whereabouts as supported options, so none of that is needed.
+
 ## Building such a cluster, step by step
 
 Any conformant Kubernetes distribution works. The order matters mostly for networking.
@@ -197,6 +259,7 @@ Any conformant Kubernetes distribution works. The order matters mostly for netwo
        ENABLE_LB_SVC: false
      ipv4:                          # internal ranges; keep clear of everything else you route
        POD_CIDR: "10.251.0.0/16"
+       POD_GATEWAY: "10.251.0.1"    # must be inside POD_CIDR, or kube-ovn-cni never gets ready
        JOIN_CIDR: "10.250.0.0/16"
        SVC_CIDR: "<the cluster's service CIDR>"
      ```

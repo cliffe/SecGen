@@ -1,0 +1,309 @@
+#!/usr/bin/env bash
+# Build a single-node RKE2 cluster ready for SecGen's KubeVirt provider, on this machine:
+#   RKE2 (Canal primary CNI + Multus thick + whereabouts), local-path storage, KubeVirt, CDI,
+#   Kube-OVN as a secondary CNI (the `ovn` lab-network backend), and SecGen's golden namespace.
+# Optionally uploads a golden image. See README-KubeVirt-Cluster.md, "Quick start: RKE2".
+#
+# Usage: sudo scripts/kubevirt-rke2-setup [options]
+#   --node-ip IP            node address (default: the source address of the default route)
+#   --iface IF              interface Kube-OVN tunnels over (default: the default route's)
+#   --no-kube-ovn           skip Kube-OVN; labs then use the node-local `bridge` backend
+#   --no-storage            skip local-path-provisioner (bring your own clone-capable class)
+#   --configure-ufw         if ufw is active, allow the pod/service CIDRs and RKE2/Geneve ports
+#   --golden-image PATH     upload this disk image (qcow2/raw) as a golden image ...
+#   --golden-name NAME      ... with this PVC name (default secgen-base-bookworm-desktop-kde)
+#   --kubeconfig-out PATH   where to copy the admin kubeconfig (default ~$SUDO_USER/.kube/rke2.yaml)
+#   -h, --help
+#
+# Versions are pinned below and can be overridden from the environment (RKE2_VERSION=...).
+# Safe to re-run: every step either checks first or applies idempotently.
+
+set -euo pipefail
+
+RKE2_VERSION=${RKE2_VERSION:-v1.37.2+rke2r1}
+KUBEVIRT_VERSION=${KUBEVIRT_VERSION:-v1.10.0}
+CDI_VERSION=${CDI_VERSION:-v1.66.1}
+KUBE_OVN_VERSION=${KUBE_OVN_VERSION:-v1.16.20}
+LOCAL_PATH_VERSION=${LOCAL_PATH_VERSION:-v0.0.37}
+GOLDEN_NS=${GOLDEN_NS:-secgen-bases}
+# RKE2's defaults; Kube-OVN's own (unused, non-primary) ranges are kept clear of them.
+CLUSTER_CIDR=10.42.0.0/16
+SERVICE_CIDR=10.43.0.0/16
+OVN_POD_CIDR=10.251.0.0/16
+OVN_POD_GATEWAY=10.251.0.1   # must lie in OVN_POD_CIDR; the chart does not derive it
+OVN_JOIN_CIDR=10.250.0.0/16
+
+NODE_IP='' IFACE='' WITH_OVN=1 WITH_STORAGE=1 WITH_UFW=0
+GOLDEN_IMAGE='' GOLDEN_NAME=secgen-base-bookworm-desktop-kde KUBECONFIG_OUT=''
+
+usage() { sed -n '2,/^$/{s/^# \{0,1\}//;p}' "$0"; exit "${1:-0}"; }
+while [[ $# -gt 0 ]]; do
+  case $1 in
+    --node-ip) NODE_IP=$2; shift ;;
+    --iface) IFACE=$2; shift ;;
+    --no-kube-ovn) WITH_OVN=0 ;;
+    --no-storage) WITH_STORAGE=0 ;;
+    --configure-ufw) WITH_UFW=1 ;;
+    --golden-image) GOLDEN_IMAGE=$2; shift ;;
+    --golden-name) GOLDEN_NAME=$2; shift ;;
+    --kubeconfig-out) KUBECONFIG_OUT=$2; shift ;;
+    -h|--help) usage ;;
+    *) echo "unknown option: $1" >&2; usage 1 ;;
+  esac
+  shift
+done
+
+log() { printf '\n==> %s\n' "$*"; }
+die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
+
+RKE2_DIR=/var/lib/rancher/rke2
+MANIFESTS=$RKE2_DIR/server/manifests
+export KUBECONFIG=/etc/rancher/rke2/rke2.yaml
+export PATH=$RKE2_DIR/bin:$PATH
+k() { kubectl "$@"; }
+
+# Wait until a command succeeds (for objects that do not exist yet, which `kubectl wait` rejects).
+wait_for() {
+  local what=$1 timeout=$2; shift 2
+  local deadline=$((SECONDS + timeout))
+  until "$@" >/dev/null 2>&1; do
+    ((SECONDS < deadline)) || die "timed out after ${timeout}s waiting for $what"
+    sleep 5
+  done
+}
+
+preflight() {
+  log "Preflight"
+  [[ $EUID -eq 0 ]] || die "run as root (sudo $0 ...)"
+  [[ -c /dev/kvm ]] || die "/dev/kvm is missing: enable hardware virtualisation (or nested virt)"
+  if [[ -e /usr/local/bin/k3s ]] || systemctl is-active -q k3s 2>/dev/null; then
+    die "k3s is installed; it conflicts with RKE2 (ports, CNI, interfaces). Remove it first (k3s-uninstall.sh)"
+  fi
+  if ((WITH_OVN)); then
+    for m in openvswitch geneve; do
+      modprobe "$m" 2>/dev/null || die "kernel module $m is not available (needed by Kube-OVN; or use --no-kube-ovn)"
+    done
+    if systemctl is-active -q openvswitch-switch 2>/dev/null || systemctl is-active -q ovs-vswitchd 2>/dev/null; then
+      die "a host Open vSwitch is running; Kube-OVN runs its own and they would fight over the datapath"
+    fi
+  fi
+  [[ -z $GOLDEN_IMAGE || -r $GOLDEN_IMAGE ]] || die "cannot read $GOLDEN_IMAGE"
+  [[ -z $GOLDEN_IMAGE ]] || command -v qemu-img >/dev/null || die "qemu-img is needed to size the golden image"
+  for c in curl tar; do command -v "$c" >/dev/null || die "$c is required"; done
+
+  local route; route=$(ip -4 route get 1.1.1.1)
+  [[ -n $NODE_IP ]] || NODE_IP=$(sed -n 's/.* src \([0-9.]*\).*/\1/p' <<<"$route")
+  [[ -n $IFACE ]] || IFACE=$(sed -n 's/.* dev \([^ ]*\).*/\1/p' <<<"$route")
+  [[ -n $NODE_IP && -n $IFACE ]] || die "could not work out the node IP/interface; pass --node-ip and --iface"
+  echo "node ip $NODE_IP, tunnel interface $IFACE"
+  free -g | awk '/^Mem:/ && $2 < 16 { print "WARNING: " $2 " GiB RAM; a desktop lab VM alone wants 3-4 GiB" }'
+}
+
+configure_ufw() {
+  ((WITH_UFW)) || return 0
+  if ! { command -v ufw >/dev/null && ufw status | grep -q 'Status: active'; }; then
+    echo "ufw not active; skipping"; return 0
+  fi
+  log "ufw: allowing pod/service traffic and RKE2 ports"
+  ufw allow from "$CLUSTER_CIDR" comment 'rke2 pods'
+  ufw allow from "$SERVICE_CIDR" comment 'rke2 services'
+  ufw route allow from "$CLUSTER_CIDR" comment 'rke2 pod egress'
+  ufw allow 6443/tcp comment 'kube-apiserver'
+  ufw allow 9345/tcp comment 'rke2 supervisor (joining nodes)'
+  ufw allow 10250/tcp comment 'kubelet'
+  ufw allow 8472/udp comment 'canal vxlan (between nodes)'
+  ((WITH_OVN)) && ufw allow 6081/udp comment 'kube-ovn geneve (between nodes)'
+  return 0
+}
+
+install_rke2() {
+  log "RKE2 $RKE2_VERSION"
+  mkdir -p /etc/rancher/rke2 "$MANIFESTS"
+  cat >/etc/rancher/rke2/config.yaml <<EOF
+# written by SecGen scripts/kubevirt-rke2-setup
+node-ip: $NODE_IP
+cni: [multus, canal]
+write-kubeconfig-mode: "0600"
+EOF
+
+  # Multus thick plugin with namespace isolation (a lab may only attach its own namespace's
+  # NetworkAttachmentDefinitions), plus whereabouts for the bridge backend's IPAM.
+  cat >"$MANIFESTS/rke2-multus-config.yaml" <<'EOF'
+apiVersion: helm.cattle.io/v1
+kind: HelmChartConfig
+metadata:
+  name: rke2-multus
+  namespace: kube-system
+spec:
+  valuesContent: |-
+    thickPlugin:
+      enabled: true
+    config:
+      daemon_conf:
+        namespaceIsolation: true
+    rke2-whereabouts:
+      enabled: true
+EOF
+
+  if [[ $(rke2 --version 2>/dev/null | awk 'NR==1{print $3}') != "$RKE2_VERSION" ]]; then
+    curl -sfL https://get.rke2.io | INSTALL_RKE2_VERSION=$RKE2_VERSION sh -
+  fi
+  systemctl enable --now rke2-server.service
+  wait_for "the API server" 600 k get --raw /readyz
+  wait_for "the node to be Ready" 600 k wait node --all --for condition=Ready --timeout=5s
+  wait_for "Multus" 600 k -n kube-system rollout status ds/rke2-multus --timeout=5s
+}
+
+install_storage() {
+  ((WITH_STORAGE)) || return 0
+  log "local-path-provisioner $LOCAL_PATH_VERSION (default StorageClass)"
+  k apply -f "https://raw.githubusercontent.com/rancher/local-path-provisioner/$LOCAL_PATH_VERSION/deploy/local-path-storage.yaml"
+  k annotate storageclass local-path storageclass.kubernetes.io/is-default-class=true --overwrite
+  k -n local-path-storage rollout status deploy/local-path-provisioner --timeout=300s
+}
+
+install_kubevirt() {
+  log "KubeVirt $KUBEVIRT_VERSION and CDI $CDI_VERSION"
+  local kv=https://github.com/kubevirt/kubevirt/releases/download/$KUBEVIRT_VERSION
+  local cdi=https://github.com/kubevirt/containerized-data-importer/releases/download/$CDI_VERSION
+  # Server-side apply: the CRDs are too large for the last-applied-configuration annotation.
+  k apply --server-side --force-conflicts -f "$kv/kubevirt-operator.yaml"
+  k apply --server-side --force-conflicts -f "$kv/kubevirt-cr.yaml"
+  k apply --server-side --force-conflicts -f "$cdi/cdi-operator.yaml"
+  k apply --server-side --force-conflicts -f "$cdi/cdi-cr.yaml"
+  wait_for "the KubeVirt CR" 120 k -n kubevirt get kubevirt kubevirt
+  k -n kubevirt wait kubevirt kubevirt --for condition=Available --timeout=900s
+  wait_for "the CDI CR" 120 k get cdi cdi
+  k wait cdi cdi --for condition=Available --timeout=900s
+
+  if ((WITH_STORAGE)); then
+    # local-path reports no access/volume modes, so CDI cannot pick them on its own.
+    wait_for "the local-path StorageProfile" 300 k get storageprofile local-path
+    k patch storageprofile local-path --type merge \
+      -p '{"spec":{"claimPropertySets":[{"accessModes":["ReadWriteOnce"],"volumeMode":"Filesystem"}]}}'
+  fi
+
+  if ! command -v virtctl >/dev/null || [[ $(virtctl version --client 2>/dev/null) != *"$KUBEVIRT_VERSION"* ]]; then
+    curl -sfL -o /usr/local/bin/virtctl "$kv/virtctl-$KUBEVIRT_VERSION-linux-amd64"
+    chmod 755 /usr/local/bin/virtctl
+  fi
+}
+
+install_kube_ovn() {
+  ((WITH_OVN)) || return 0
+  log "Kube-OVN $KUBE_OVN_VERSION (secondary CNI)"
+  k label node --all kube-ovn/role=master --overwrite
+  # Kube-OVN must never become the pods' default network: NON_PRIMARY_CNI, and a conflist that
+  # sorts after Canal's. Canal owns NetworkPolicy and services. RKE2's helm-controller installs it.
+  cat >"$MANIFESTS/secgen-kube-ovn.yaml" <<EOF
+apiVersion: helm.cattle.io/v1
+kind: HelmChart
+metadata:
+  name: kube-ovn
+  namespace: kube-system
+spec:
+  repo: https://kubeovn.github.io/kube-ovn/
+  chart: kube-ovn
+  version: $KUBE_OVN_VERSION
+  targetNamespace: kube-system
+  valuesContent: |-
+    MASTER_NODES: "$NODE_IP"
+    networking:
+      TUNNEL_TYPE: geneve
+      IFACE: "$IFACE"
+    cni_conf:
+      NON_PRIMARY_CNI: true
+      CNI_CONFIG_PRIORITY: "90"
+    func:
+      ENABLE_NP: false
+      ENABLE_LB: false
+      ENABLE_LB_SVC: false
+    ipv4:
+      POD_CIDR: "$OVN_POD_CIDR"
+      POD_GATEWAY: "$OVN_POD_GATEWAY"
+      JOIN_CIDR: "$OVN_JOIN_CIDR"
+      SVC_CIDR: "$SERVICE_CIDR"
+EOF
+  wait_for "the Kube-OVN chart to install" 900 k -n kube-system rollout status deploy/kube-ovn-controller --timeout=5s
+  for ds in ovs-ovn kube-ovn-cni; do
+    k -n kube-system rollout status "ds/$ds" --timeout=600s
+  done
+  wait_for "the kubeovn.io API" 300 k get vpcs.kubeovn.io
+}
+
+secgen_objects() {
+  log "SecGen golden-image namespace ($GOLDEN_NS)"
+  k create namespace "$GOLDEN_NS" --dry-run=client -o yaml | k apply -f -
+  # Lab namespaces (and their clone grant) are created by SecGen: --kubevirt-create-namespace.
+}
+
+export_kubeconfig() {
+  local user=${SUDO_USER:-root} home
+  home=$(getent passwd "$user" | cut -d: -f6)
+  [[ -n $KUBECONFIG_OUT ]] || KUBECONFIG_OUT=$home/.kube/rke2.yaml
+  log "kubeconfig -> $KUBECONFIG_OUT"
+  install -d -m 700 -o "$user" "$(dirname "$KUBECONFIG_OUT")"
+  # Rename the generic "default" cluster/user/context so it can be merged with others.
+  sed -E 's/^( *(- )?(name|cluster|user|current-context): )default$/\1rke2/' \
+    /etc/rancher/rke2/rke2.yaml >"$KUBECONFIG_OUT"
+  chown "$user" "$KUBECONFIG_OUT"; chmod 600 "$KUBECONFIG_OUT"
+}
+
+upload_golden() {
+  [[ -n $GOLDEN_IMAGE ]] || return 0
+  if k -n "$GOLDEN_NS" get pvc "$GOLDEN_NAME" >/dev/null 2>&1; then
+    echo "golden image $GOLDEN_NS/$GOLDEN_NAME already exists; not uploading"; return 0
+  fi
+  local bytes gib
+  # The top-level "virtual size" line; the JSON output lists the data file's (smaller) one first.
+  bytes=$(qemu-img info "$GOLDEN_IMAGE" | sed -n 's/^virtual size:.*(\([0-9]*\) bytes).*/\1/p')
+  [[ $bytes =~ ^[0-9]+$ ]] || die "could not read the virtual size of $GOLDEN_IMAGE"
+  gib=$(( (bytes * 11 / 10 + (1 << 30) - 1) >> 30 ))   # +10% for filesystem overhead
+  log "Uploading $GOLDEN_IMAGE as $GOLDEN_NS/$GOLDEN_NAME (${gib}Gi)"
+  k -n cdi port-forward svc/cdi-uploadproxy 18443:443 >/dev/null 2>&1 &
+  local pf=$! rc=0
+  wait_for "the upload proxy port-forward" 60 bash -c '</dev/tcp/127.0.0.1/18443'
+  virtctl image-upload dv "$GOLDEN_NAME" -n "$GOLDEN_NS" --size="${gib}Gi" \
+    --image-path="$GOLDEN_IMAGE" --uploadproxy-url=https://127.0.0.1:18443 --insecure \
+    --force-bind --wait-secs=600 || rc=$?
+  kill "$pf" 2>/dev/null || true
+  return $rc
+}
+
+check() {
+  log "Checks"
+  local fail=0 kvm first
+  ck() { local what=$1; shift; if "$@" >/dev/null 2>&1; then echo "ok   $what"; else echo "FAIL $what"; fail=1; fi; }
+  kvm=$(k get nodes -o jsonpath='{.items[*].status.allocatable.devices\.kubevirt\.io/kvm}')
+  ck "KVM device allocatable on the node (${kvm:-none})" test -n "$kvm" -a "${kvm%% *}" != 0
+  ck "Multus NetworkAttachmentDefinition API" k get crd network-attachment-definitions.k8s.cni.cncf.io
+  ck "whereabouts IPAM" k get crd ippools.whereabouts.cni.cncf.io
+  ck "bridge CNI plugin (/opt/cni/bin/bridge)" test -x /opt/cni/bin/bridge
+  first=$(find /etc/cni/net.d -maxdepth 1 -name '*.conf*' | sort | head -1)
+  ck "Multus is the first CNI config (${first##*/})" test "${first##*/}" = 00-multus.conf
+  if ((WITH_OVN)); then ck "Kube-OVN API (SecGen picks the ovn backend)" k get vpcs.kubeovn.io; fi
+  if ((WITH_STORAGE)); then
+    echo "     local-path clone strategy: $(k get storageprofile local-path -o jsonpath='{.status.cloneStrategy}')"
+  fi
+  if [[ -n $GOLDEN_IMAGE ]]; then ck "golden image $GOLDEN_NS/$GOLDEN_NAME" k -n "$GOLDEN_NS" get pvc "$GOLDEN_NAME"; fi
+  return $fail
+}
+
+preflight
+configure_ufw
+install_rke2
+install_storage
+install_kubevirt
+install_kube_ovn
+secgen_objects
+export_kubeconfig
+upload_golden
+check
+
+cat <<EOF
+
+Cluster ready. To build a lab:
+  export KUBECONFIG=$KUBECONFIG_OUT
+  ruby secgen.rb -s scenarios/examples/network_examples/networks_default.xml \\
+    --kubevirt-namespace secgen-lab --kubevirt-create-namespace run
+EOF

@@ -38,6 +38,10 @@ class KubeVirtGolden
   # Filesystem overhead on the PVC, as for scripts/kubevirt-rke2-setup --golden-image
   SIZE_HEADROOM = 1.1
   UPLOAD_TIMEOUT = 3600
+  # A download counts as stalled after this many seconds below 1 KiB/s; progress is printed this often
+  DOWNLOAD_STALL = 120
+  DOWNLOAD_PROGRESS = 60
+  DOWNLOAD_ATTEMPTS = 10
   HTTP_REDIRECTS = 5
   # Derivation (see derive). The stand-in boxes only accept Vagrant's RSA insecure key.
   DERIVE_SSH_KEY = File.join(ROOT_DIR, 'lib', 'resources', 'kubevirt', 'vagrant_insecure_key_rsa')
@@ -370,8 +374,27 @@ class KubeVirtGolden
     else
       Print.std "  downloading #{source['url']}#{size ? " (#{gib.call(size)})" : ''}"
     end
-    run!(['curl', '-fSL', '--retry', '5', '--retry-delay', '5', '--no-progress-meter',
-          '-C', '-', '-o', path, source['url']])
+    # A transfer slower than 1 KiB/s for DOWNLOAD_STALL seconds counts as stalled (curl exit 28).
+    # Retried here rather than with curl's --retry, which restarts from the offset -C - found at
+    # the start (byte 0 for a new download): each new curl resumes from what is on disk.
+    argv = ['curl', '-fSL', '--no-progress-meter', '--speed-limit', '1024',
+            '--speed-time', DOWNLOAD_STALL.to_s, '-C', '-', '-o', path, source['url']]
+    (1..DOWNLOAD_ATTEMPTS).each do |attempt|
+      curl = Thread.new { Open3.capture3(*argv) }
+      until curl.join(DOWNLOAD_PROGRESS)
+        got = File.exist?(path) ? File.size(path) : 0
+        Print.std "  #{gib.call(got)}#{size ? " of #{gib.call(size)} (#{(100.0 * got / size).floor}%)" : ''}"
+      end
+      _out, err, status = curl.value
+      break if status.success?
+      # 6/7 resolve/connect, 18 partial file, 28 stalled, 35 TLS, 52/56 dropped connection
+      unless [6, 7, 18, 28, 35, 52, 56].include?(status.exitstatus) && attempt < DOWNLOAD_ATTEMPTS
+        raise FetchError, "curl failed (exit #{status.exitstatus}): #{err.strip}"
+      end
+
+      Print.err "  download interrupted (#{err.strip}); resuming (attempt #{attempt + 1} of #{DOWNLOAD_ATTEMPTS})"
+      sleep 5
+    end
     if size && File.size(path) != size
       raise FetchError, "the download of #{source['url']} is incomplete (#{File.size(path)} of #{size} bytes); " \
                         'run again to resume it'
@@ -413,7 +436,7 @@ class KubeVirtGolden
     end
   end
 
-  # curl, tar and qemu-img run to completion (curl retries a stalled transfer itself)
+  # curl, tar and qemu-img run to completion (download handles its own retries)
   def self.run!(argv)
     out, err, status = Open3.capture3(*argv)
     return out if status.success?

@@ -9,6 +9,9 @@
   "issues_url": "https://github.com/noris-network/norisnetwork-auditbeat/issues",
   "dependencies": [
     {
+      "name": "SecGen-secgen_functions"
+    },
+    {
       "name": "puppetlabs-stdlib",
       "version_requirement": ">= 4.13.0 < 7.0.0"
     },

@@ -37,6 +37,16 @@ should work, but they are the ones known to.
   (e.g. a jumbo-frame link and a 1500-byte backup), pin the tunnel interface to the smallest so a
   failover never black-holes full-size frames.
 - **Node-to-node UDP 6081** (Geneve) must be open between all nodes.
+- **AppArmor on Ubuntu 25.10 and later** (`kernel.apparmor_restrict_unprivileged_unconfined=1`,
+  the default): containerd releases up to 2.3.7 / 2.4.2 stop processes in a container from
+  signalling each other, and every lab VM dies on start with `qemu: cpus_kick_thread: Permission
+  denied` (the kernel log shows `apparmor="DENIED" operation="signal" ...
+  peer="cri-containerd.apparmor.d//&unconfined"`). Fixed in containerd
+  [#14487](https://github.com/containerd/containerd/pull/14487), not yet in a containerd or RKE2
+  release. `scripts/kubevirt-rke2-setup` loads containerd's profile with that fix from
+  `/etc/apparmor.d/secgen-cri-containerd`, so the kernel setting can stay on, and removes it once
+  RKE2's containerd has the fix. On another cluster, load the same file on each node before its
+  container runtime starts.
 
 ### Storage
 

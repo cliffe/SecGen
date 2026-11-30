@@ -222,6 +222,114 @@ configure_firewall() {
   return 0
 }
 
+# containerd's AppArmor profile versus Ubuntu's kernel.apparmor_restrict_unprivileged_unconfined
+# (on by default since Ubuntu 25.10/26.04): with it, runc's switch to containerd's profile is
+# stacked, so container processes are labelled "cri-containerd.apparmor.d//&unconfined", which
+# the profile's rules for signals and ptrace between container processes do not match. Processes
+# in one container then cannot signal each other: KubeVirt's QEMU dies on start
+# ("cpus_kick_thread: Permission denied"), and Go programs lose their preemption signals.
+# Fixed upstream in containerd#14487 (backported to 2.3 as #14590), not yet in a containerd
+# release or RKE2. Until then: load containerd's own v2.3.7 profile plus those two rules under
+# containerd's profile name, from /etc/apparmor.d so it is loaded at boot before RKE2 starts.
+# containerd does not load its profile if one of that name is already loaded, so it uses this
+# one. The kernel setting itself is left on. Removed again once RKE2's containerd has the fix.
+CONTAINERD_PROFILE=cri-containerd.apparmor.d
+CONTAINERD_PROFILE_FILE=/etc/apparmor.d/secgen-cri-containerd
+
+apparmor_stacking_restricted() {
+  [[ $(cat /sys/module/apparmor/parameters/enabled 2>/dev/null) == Y ]] &&
+    [[ $(cat /proc/sys/kernel/apparmor_restrict_unprivileged_unconfined 2>/dev/null) == 1 ]]
+}
+
+# True when the installed containerd has the fix: the first 2.3 release after the backport
+# (2.3.8); other lines are assumed to lack it before 2.5 (the profile is harmless there: it
+# only adds rules)
+containerd_has_stacking_fix() {
+  local v
+  v=$("$RKE2_DIR/bin/containerd" --version 2>/dev/null | awk '{ print $3 }') || return 1
+  v=${v#v}; v=${v%%-*}
+  [[ -n $v ]] || return 1
+  local min=2.5.0
+  [[ $v == 2.3.* ]] && min=2.3.8
+  [[ $(printf '%s\n%s\n' "$min" "$v" | sort -V | head -1) == "$min" ]]
+}
+
+containerd_apparmor() {
+  if ! apparmor_stacking_restricted; then return 0; fi
+  if containerd_has_stacking_fix; then
+    if [[ -e $CONTAINERD_PROFILE_FILE ]]; then
+      log "AppArmor: RKE2's containerd has the stacking fix; removing $CONTAINERD_PROFILE_FILE"
+      rm -f "$CONTAINERD_PROFILE_FILE"
+      echo "containerd's own profile takes over at the next reboot (the loaded one only adds rules)"
+    fi
+    return 0
+  fi
+  log "AppArmor: containerd profile with rules for stacked labels (containerd#14487)"
+  local abi='' tunables='@{PROC}=/proc/' base=''
+  [[ -e /etc/apparmor.d/abi/3.0 ]] && abi='abi <abi/3.0>,'
+  [[ -e /etc/apparmor.d/tunables/global ]] && tunables='#include <tunables/global>'
+  [[ -e /etc/apparmor.d/abstractions/base ]] && base='#include <abstractions/base>'
+  # containerd v2.3.7's contrib/apparmor/template.go, rendered as containerd renders it for RKE2
+  # (daemon unconfined, no RootlessKit), plus the //&unconfined signal and ptrace rules
+  cat >"$CONTAINERD_PROFILE_FILE" <<EOF
+# Written by SecGen scripts/kubevirt-rke2-setup: containerd's default container profile with the
+# fix for stacked labels from containerd#14487. Remove it once RKE2 ships containerd >= 2.3.8.
+$abi
+$tunables
+
+profile $CONTAINERD_PROFILE flags=(attach_disconnected,mediate_deleted) {
+  $base
+
+  network,
+  capability,
+  file,
+  umount,
+  # Host (privileged) processes may send signals to container processes.
+  signal (receive) peer=unconfined,
+  # runc may send signals to container processes.
+  signal (receive) peer=runc,
+  # crun may send signals to container processes.
+  signal (receive) peer=crun,
+  # Manager may send signals to container processes.
+  signal (receive) peer=unconfined,
+  # Container processes may send signals amongst themselves.
+  signal (send,receive) peer=$CONTAINERD_PROFILE,
+  # With kernel.apparmor_restrict_unprivileged_unconfined=1, an unprivileged
+  # profile change is converted to stacking, producing "$CONTAINERD_PROFILE//&unconfined".
+  # Allow signals to peers with this stacked label as well.
+  signal (send,receive) peer=$CONTAINERD_PROFILE//&unconfined,
+
+  deny @{PROC}/* w,   # deny write for all files directly in /proc (not in a subdir)
+  # deny write to files not in /proc/<number>/** or /proc/sys/**
+  deny @{PROC}/{[^1-9/],[^1-9/][^0-9/],[^1-9s/][^0-9y/][^0-9s/],[^1-9/][^0-9/][^0-9/][^0-9/]*}/** w,
+  deny @{PROC}/sys/[^k]** w,  # deny /proc/sys except /proc/sys/k* (effectively /proc/sys/kernel)
+  deny @{PROC}/sys/kernel/{?,??,[^s][^h][^m]**} w,  # deny everything except shm* in /proc/sys/kernel/
+  deny @{PROC}/sysrq-trigger rwklx,
+  deny @{PROC}/kcore rwklx,
+
+  deny mount,
+
+  deny /sys/[^f]*/** wklx,
+  deny /sys/f[^s]*/** wklx,
+  deny /sys/fs/[^c]*/** wklx,
+  deny /sys/fs/c[^g]*/** wklx,
+  deny /sys/fs/cg[^r]*/** wklx,
+  deny /sys/firmware/** rwklx,
+  deny /sys/devices/virtual/powercap/** rwklx,
+  deny /sys/kernel/security/** rwklx,
+
+  # allow processes within the container to trace each other,
+  # provided all other LSM and yama setting allow it.
+  ptrace (trace,tracedby,read,readby) peer=$CONTAINERD_PROFILE,
+  # Same stacked-label peer as the signal rule above.
+  ptrace (trace,tracedby,read,readby) peer=$CONTAINERD_PROFILE//&unconfined,
+}
+EOF
+  # Replacing a loaded profile also updates the containers already running under it
+  apparmor_parser -r "$CONTAINERD_PROFILE_FILE"
+  echo "loaded $CONTAINERD_PROFILE from $CONTAINERD_PROFILE_FILE (also loaded at boot, before RKE2)"
+}
+
 install_rke2() {
   log "RKE2 $RKE2_VERSION"
   mkdir -p /etc/rancher/rke2 "$MANIFESTS"
@@ -612,6 +720,13 @@ check() {
   first=$(find /etc/cni/net.d -maxdepth 1 -name '*.conf*' | sort | head -1)
   ck "Multus is the first CNI config (${first##*/})" test "${first##*/}" = 00-multus.conf
   if ((WITH_OVN)); then ck "Kube-OVN API (SecGen picks the ovn backend)" k get vpcs.kubeovn.io; fi
+  if apparmor_stacking_restricted; then
+    # A process in a container signalling another one in it (see containerd_apparmor)
+    k -n default delete pod secgen-signal-check --ignore-not-found --wait=true >/dev/null 2>&1 || true
+    ck "processes in a container can signal each other (AppArmor)" \
+      k -n default run secgen-signal-check --image="$SOCAT_IMAGE" --restart=Never --rm -i --quiet \
+      --pod-running-timeout=3m --command -- sh -c 'sleep 60 & kill $!'
+  fi
   if ((WITH_STORAGE)); then
     echo "     local-path clone strategy: $(k get storageprofile local-path -o jsonpath='{.status.cloneStrategy}')"
   fi
@@ -640,7 +755,7 @@ on_exit() {
 }
 trap on_exit EXIT
 
-for STEP in preflight configure_firewall install_rke2 install_storage install_kubevirt install_kube_ovn \
+for STEP in preflight configure_firewall containerd_apparmor install_rke2 install_storage install_kubevirt install_kube_ovn \
             secgen_objects install_ui upload_golden deploy_dev_container check; do
   "$STEP"
 done

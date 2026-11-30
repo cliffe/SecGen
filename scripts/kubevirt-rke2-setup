@@ -141,6 +141,12 @@ preflight() {
     echo "WARNING: a host firewall ($(firewalld_active && echo firewalld || echo ufw)) is active and will likely block traffic between pods; re-run with --configure-firewall if pods cannot reach each other"
   fi
   free -g | awk '/^Mem:/ && $2 < 16 { print "WARNING: " $2 " GiB RAM; a desktop lab VM alone wants 3-4 GiB" }'
+  # local-path keeps volumes in /opt/local-path-provisioner. CDI will not write an image unless
+  # the filesystem has room for its whole virtual size (30 GiB for a desktop base), and RKE2's
+  # images, the box cache and every lab VM's disk share that space.
+  if ((WITH_STORAGE)); then
+    df -BG --output=avail /opt | awk 'NR == 2 && $1 + 0 < 100 { print "WARNING: " $1 " free on /opt (local-path storage); a golden image wants 30+ GiB free while it is written, and each lab VM a few more: 100 GiB or more is comfortable" }'
+  fi
   if [[ $UI == rancher ]]; then
     free -g | awk '/^Mem:/ && $2 < 24 { print "WARNING: " $2 " GiB RAM; Rancher takes a few GiB of it (--ui headlamp is light)" }'
   fi

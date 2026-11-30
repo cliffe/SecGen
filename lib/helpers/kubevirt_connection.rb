@@ -424,5 +424,8 @@ class KubeVirt
     end
   rescue Errno::ESRCH
     nil
+  rescue Errno::EPERM, Errno::EACCES => e
+    # Cleanup runs in ensure blocks: raising here would hide the error that got us there
+    Print.err "could not stop process #{pid} (#{e.message}); it may still be running"
   end
 end

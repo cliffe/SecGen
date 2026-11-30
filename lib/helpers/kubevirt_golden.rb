@@ -437,6 +437,13 @@ class KubeVirtGolden
                          '--insecure', '--force-bind', '--wait-secs=600'],
                         timeout: UPLOAD_TIMEOUT)
     end
+  rescue StandardError
+    # A failed upload leaves the DataVolume waiting for one, which the next run would take for
+    # an image in progress: it is ours, so remove it
+    Print.err "  upload failed: removing #{namespace}/#{image} so the next run can fetch it again"
+    transport.kubectl(['delete', 'datavolume', image, '--namespace', namespace, '--ignore-not-found'],
+                      false, timeout: 120)
+    raise
   end
 
   # curl, tar and qemu-img run to completion (download handles its own retries)

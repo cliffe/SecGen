@@ -223,6 +223,12 @@ spec:
         # Built on the node by the Job above, never pulled
         imagePullPolicy: Never
         args: [sleep, infinity]
+        # Not containerd's AppArmor profile (Ubuntu): commands come in by kubectl exec, which
+        # labels them apart from the container, and the profile then refuses signals between
+        # them, so SecGen could not stop the port-forwards it starts. This pod is cluster-admin
+        # already; the profile would add little.
+        securityContext:
+          appArmorProfile: {type: Unconfined}
         env:
         - {name: HOST_UID, value: "$host_uid"}
         - {name: HOST_GID, value: "$host_gid"}

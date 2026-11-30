@@ -94,13 +94,35 @@ ruby secgen.rb --project projects/... kubevirt-fetch-bases  # the golden images 
 ruby secgen.rb kubevirt-fetch-bases                         # every base with a <kubevirt_image>
 ```
 
-Only a base's own box, published as it is used, is fetched: one with a `<vagrant_box>` and no
-`<virtualbox_warning>` (today Bookworm and Kali). Buster (`secgen-base-buster-desktop-kde`) has
-no box of its own: its `<url>` is the old Stretch box as a stand-in. Its golden image is that
-Stretch box dist-upgraded to Buster from archive.debian.org, the way the Buster oVirt and
-Proxmox templates were made (plus Vagrant's ed25519 insecure key, which the Stretch box lacks,
-and DHCP on KubeVirt's NIC name). A build that needs a missing Buster image stops and says so.
-(The Stretch and Wheezy bases themselves were removed upstream.)
+A base's own box, published as it is used, is fetched as it is: one with a `<vagrant_box>` and
+no `<virtualbox_warning>` (today Bookworm and Kali). A base whose `<url>` is a stand-in, a box of
+another release, is fetched only if it names a `<kubevirt_derive_script>`; otherwise a build that
+needs it stops and says so.
+
+#### Derived: Buster
+
+Buster (`secgen-base-buster-desktop-kde`) has no box of its own: its `<url>` is the old Stretch
+box. Its golden image is *derived* from that box, the way the Buster oVirt and Proxmox templates
+were made, by `lib/resources/kubevirt/derive/debian_buster.sh`:
+
+1. the Stretch box is fetched as above, into `secgen-bases/<image>-derive-src`
+2. a builder VM, `<image>-derive`, boots a clone of it. Its NIC sits at VirtualBox's PCI slot, so
+   the box's own `enp0s3` network config works. SecGen logs in with Vagrant's RSA insecure key
+   (`lib/resources/kubevirt/vagrant_insecure_key_rsa`), the only key the box accepts
+3. the script runs in it as root. It installs Buster's archive keyring (pinned by hash), then
+   dist-upgrades to Buster 10.13 from archive.debian.org. It also reinstalls GRUB on the virtio
+   disk, adds Vagrant's ed25519 key and DHCP on `enp1s0` (KubeVirt's first NIC), and disables
+   the VirtualBox Guest Additions
+4. SecGen reboots the builder and checks it comes back up and takes SecGen's own key. It then
+   clones the builder's disk into the golden image and deletes the builder and the source
+
+This takes 15–30 minutes, most of it the dist-upgrade, and needs archive.debian.org reachable
+from the cluster. If the script fails, its log is printed and the builder VM is kept for a look
+(`virtctl -n secgen-bases console <image>-derive`); the next fetch deletes it and starts again.
+The script stops the box's first-boot apt jobs and PackageKit (for that boot only), which
+would otherwise hold dpkg's lock.
+The result has Puppet 5.5 (Buster's). (The Stretch and Wheezy bases themselves were removed
+upstream; the long-term plan is to move the Buster labs to Bookworm.)
 
 `--kubevirt-no-fetch-bases` turns the automatic fetch off. An upload that never finished (its
 DataVolume not `Succeeded`) is reported rather than fetched over: delete it to fetch it again.
@@ -166,6 +188,9 @@ grant you - in that case create the namespace, quota and binding yourself.
                                    Vagrant insecure key in lib/resources/kubevirt)
 --kubevirt-dns [nameserver]        nameserver(s) to hand the guest, comma separated (see
                                    Guest DNS below; default 1.1.1.1, dnsPolicy None)
+--kubevirt-package-mirror [url]    mirror for the repositories mirror_url rewrites (Docker,
+                                   Elastic, sury.org); default none: the upstream URLs (see
+                                   Egress and shared services below)
 --kubevirt-create-namespace        create the namespace, quota and clone access if missing
 --kubevirt-halt                    halt the VMs after provisioning (runStrategy Halted)
 --kubevirt-image-size [size]       size for the cloned root disk, e.g. 34Gi; needs no cluster
@@ -372,6 +397,13 @@ not per lab:
   already see the finished lab's egress. `ready` is set on the VM template and, when the account
   may patch pods, on the running pod too; otherwise it takes effect at the VM's next boot. Traffic on a Kube-OVN or bridge lab network does not pass through the
   primary CNI's policy at all; isolation there comes from each lab having its own segments.
+- **Package mirror.** Some modules add package repositories (Docker, Elastic, sury.org) through
+  `secgen_functions::mirror_url`, which sends every KVM guest to Hacktivity's mirror
+  (`172.33.0.44`, reachable only from its Proxmox/oVirt). KubeVirt guests are KVM too, so
+  provisioning writes the fact `secgen_package_mirror` into each guest:
+  `none` (the upstream URLs) by default, or the mirror `--kubevirt-package-mirror
+  http://mirror.example` names, laid out the same way as Hacktivity's
+  (`http://mirror.example/download.docker.com/linux/debian`).
 - **Shared services** (an LLM gateway for chatbot scenarios, a package mirror, ...) are deployed
   once, outside SecGen. A scenario that needs one is handed its address through the ordinary
   module inputs, the same as on any other provider.

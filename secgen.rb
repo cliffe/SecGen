@@ -121,6 +121,10 @@ def usage
    --kubevirt-dns [nameserver]: Nameserver(s) to hand the guest (comma separated, default
               1.1.1.1) alongside dnsPolicy None: a masquerade guest can reach neither the
               cluster's DNS nor the node's resolver. See 'Guest DNS' in README-KubeVirt.md.
+   --kubevirt-package-mirror [url]: Package mirror for the repositories modules add through
+              secgen_functions::mirror_url (Docker, Elastic, sury.org), laid out as
+              http://mirror/download.docker.com/... (default: none, the upstream URLs;
+              Hacktivity's 172.33.0.44 mirror is only reachable from its Proxmox/oVirt)
    --kubevirt-create-namespace: Create the namespace (with a quota and clone access to the
               golden images) if it does not exist
    --kubevirt-halt: Halt the VMs after provisioning (runStrategy Halted)
@@ -985,6 +989,7 @@ opts = GetoptLong.new(
     ['--kubevirt-cpus', GetoptLong::REQUIRED_ARGUMENT],
     ['--kubevirt-ssh-key', GetoptLong::REQUIRED_ARGUMENT],
     ['--kubevirt-dns', GetoptLong::REQUIRED_ARGUMENT],
+    ['--kubevirt-package-mirror', GetoptLong::REQUIRED_ARGUMENT],
     ['--kubevirt-create-namespace', GetoptLong::NO_ARGUMENT],
     ['--kubevirt-halt', GetoptLong::NO_ARGUMENT],
     ['--kubevirt-image-size', GetoptLong::REQUIRED_ARGUMENT],
@@ -1156,6 +1161,9 @@ opts.each do |opt, arg|
   when '--kubevirt-dns'
     Print.info "KubeVirt guest nameserver(s) : #{arg}"
     options[:kubevirtdns] = arg
+  when '--kubevirt-package-mirror'
+    Print.info "KubeVirt package mirror : #{arg}"
+    options[:kubevirtpackagemirror] = arg
   when '--kubevirt-create-namespace'
     Print.info 'KubeVirt: creating the namespace if it does not exist'
     options[:kubevirtcreatenamespace] = true

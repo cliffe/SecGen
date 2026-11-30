@@ -18,7 +18,10 @@
 #                  explicit nameserver (--kubevirt-dns overrides which), and this step
 #                  writes the same resolver into the guest as a belt-and-braces measure so
 #                  provisioning cannot depend on the DHCP handoff alone.
-#   3. puppet    - one puppet apply per selected module.
+#   3. facts     - secgen_package_mirror, for secgen_functions::mirror_url: a KubeVirt guest is
+#                  KVM, which it would otherwise take for Hacktivity's Proxmox/oVirt and send to
+#                  that infrastructure's package mirror (--kubevirt-package-mirror).
+#   4. puppet    - one puppet apply per selected module.
 #
 # Phase 1 has no isolated-L2/VLAN networking: the guest only has an address on the
 # cluster pod network (see README-KubeVirt.md).
@@ -50,7 +53,12 @@ else
   echo "   (see 'Guest DNS' in README-KubeVirt.md)"
 fi
 
-echo "== 3. puppet modules (<%= modules.size %>)"
+echo "== 3. facts"
+sudo mkdir -p /etc/facter/facts.d
+echo "secgen_package_mirror=<%= package_mirror %>" | sudo tee /etc/facter/facts.d/secgen_package_mirror.txt >/dev/null
+echo "   secgen_package_mirror: <%= package_mirror %>"
+
+echo "== 4. puppet modules (<%= modules.size %>)"
 # Locate puppet rather than assume /usr/bin/puppet: the Debian base ships it there, but the
 # Kali base has it elsewhere (found on the first real two-VM build: "env: '/usr/bin/puppet':
 # No such file or directory"). sudo's secure_path can also differ from the login PATH, so

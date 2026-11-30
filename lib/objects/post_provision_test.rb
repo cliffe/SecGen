@@ -363,8 +363,13 @@ class PostProvisionTest
       # transport failure (virtctl timed out or could not start) has no guest output at all:
       # its message (which also names the command) is reported as a warning, and the streams
       # get a command-free note, since callers match against stderr too.
+      #
+      # As root, as on Proxmox (the guest agent runs commands as root, and the tests are written
+      # for that: /usr/sbin tools, /etc/shadow, mode-600 files). Encoded as on Proxmox too, so
+      # the command reaches `bash -lc` as one argument whatever quotes it holds.
+      wrapped = "c=$(echo #{Base64.strict_encode64(args.to_s)} | base64 -d) && exec sudo -n bash -lc \"$c\""
       begin
-        return { stdout: kubevirt_connection.ssh(kubevirt_vm_name, args, timeout: timeout),
+        return { stdout: kubevirt_connection.ssh(kubevirt_vm_name, wrapped, timeout: timeout),
                  stderr: '', exit_status: 0 }
       rescue KubeVirt::CommandFailed => e
         return { stdout: e.stdout.to_s, stderr: e.stderr.to_s, exit_status: e.exit_status || 1 }

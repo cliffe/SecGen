@@ -6,6 +6,7 @@ require 'fileutils'
 require 'tmpdir'
 require 'open3'
 require_relative 'print'
+require_relative 'constants'
 
 # Golden images for the KubeVirt provider, fetched from the bases' published Vagrant boxes.
 #
@@ -21,6 +22,11 @@ require_relative 'print'
 #   4. upload it with virtctl image-upload through CDI's upload proxy (a kubectl port-forward),
 #      as a DataVolume sized at the virtual size + 10% for filesystem overhead
 #
+# A base with no box of its own (one whose <url> is a stand-in box) can name a
+# <kubevirt_derive_script>: its golden image is then derived from the stand-in instead (see derive):
+# the box is uploaded as above, booted in a builder VM, the script run in it as root, and the
+# builder's disk cloned into the golden image.
+#
 # Needs curl, tar and qemu-img where SecGen runs (the KubeVirt development container,
 # docker/Dockerfile.dev, has them all), and cluster access to the golden namespace and cdi.
 class KubeVirtGolden
@@ -33,6 +39,18 @@ class KubeVirtGolden
   SIZE_HEADROOM = 1.1
   UPLOAD_TIMEOUT = 3600
   HTTP_REDIRECTS = 5
+  # Derivation (see derive). The stand-in boxes only accept Vagrant's RSA insecure key.
+  DERIVE_SSH_KEY = File.join(ROOT_DIR, 'lib', 'resources', 'kubevirt', 'vagrant_insecure_key_rsa')
+  # VirtualBox's slot for a VM's first NIC: the box's own network config (enp0s3) then works
+  DERIVE_PCI_ADDRESS = '0000:00:03.0'
+  DERIVE_TIMEOUT = 3 * 3600
+  DERIVE_POLL = 30
+  DERIVE_SSH_FAILURES = 10
+  DERIVE_GUEST_SCRIPT = '/tmp/secgen-derive.sh'
+  DERIVE_GUEST_LOG = '/tmp/secgen-derive.log'
+  DERIVE_GUEST_RC = '/tmp/secgen-derive.rc'
+  # Matches the running script but not the pgrep's own shell (whose command line holds this)
+  DERIVE_GUEST_PGREP = 'bash /tmp/[s]ecgen-derive.sh'
   DIGESTS = { 'sha256' => Digest::SHA256, 'sha512' => Digest::SHA512, 'sha384' => Digest::SHA384,
               'sha1' => Digest::SHA1, 'md5' => Digest::MD5 }.freeze
 
@@ -45,13 +63,15 @@ class KubeVirtGolden
   end
 
   # What a base module says about its box, as stored in a project (no network access):
-  # {'module_path', 'url', 'box', 'version', 'not_fetchable'}, or nil when it names no box URL.
+  # {'module_path', 'url', 'box', 'version', 'derive_script', 'not_fetchable'}, or nil when it
+  # names no box URL.
   #
-  # Only a base's own box, published as it is used, is fetched: one with a <vagrant_box> and no
+  # A base's own box, published as it is used, is fetched: one with a <vagrant_box> and no
   # <virtualbox_warning>. A base without a <vagrant_box> borrows another base's box as a stand-in
   # (Buster's <url> is the Stretch box), and a <virtualbox_warning> marks a box that is a stand-in
-  # or untested (the Stretch box needs changes before it boots usefully on KubeVirt). Their golden
-  # images are prepared by hand; 'not_fetchable' says why.
+  # or untested. Such a base's golden image is derived from the stand-in when the base names a
+  # <kubevirt_derive_script> ('derive_script', relative to the SecGen root), and is otherwise
+  # prepared by hand: 'not_fetchable' says why.
   def self.box_reference(base_module)
     attrs = base_module.attributes
     url = (attrs['url'] || []).first.to_s.strip
@@ -59,7 +79,10 @@ class KubeVirtGolden
 
     box = (attrs['vagrant_box'] || []).first.to_s.strip
     warning = (attrs['virtualbox_warning'] || []).first.to_s.strip
-    not_fetchable = if box.empty?
+    derive_script = (attrs['kubevirt_derive_script'] || []).first.to_s.strip
+    not_fetchable = if !derive_script.empty?
+                      nil
+                    elsif box.empty?
                       "the base has no Vagrant box of its own (<vagrant_box>): its <url> is a stand-in"
                     elsif !warning.empty?
                       "its box carries a <virtualbox_warning> (a stand-in or untested box): #{warning}"
@@ -68,6 +91,7 @@ class KubeVirtGolden
       'url' => url,
       'box' => box,
       'version' => (attrs['vagrant_box_version'] || []).first.to_s.strip,
+      'derive_script' => derive_script,
       'not_fetchable' => not_fetchable }
   end
 
@@ -103,8 +127,10 @@ class KubeVirtGolden
     raise FetchError, "the box catalog #{url} is not valid JSON: #{e.message}"
   end
 
-  # Fetch the box behind `reference` and upload it as golden image `image` in `namespace`.
-  def self.fetch(image, namespace, reference, transport)
+  # Fetch the box behind `reference` and upload it as golden image `image` in `namespace`, or
+  # derive the image from it when the reference names a derive script. `nameservers` is the
+  # builder VM's DNS (as for lab VMs: the pod network's resolver is unreachable from a guest).
+  def self.fetch(image, namespace, reference, transport, nameservers: ['1.1.1.1'])
     unless reference['not_fetchable'].to_s.empty?
       raise FetchError, "#{namespace}/#{image} is not fetched automatically: #{reference['not_fetchable']}. " \
                         "Prepare it by hand (see 'Preparing golden images' in README-KubeVirt.md)"
@@ -117,9 +143,188 @@ class KubeVirtGolden
                         'or run SecGen in the KubeVirt development container, docker/secgen-dev.sh)'
     end
 
+    if reference['derive_script'].to_s.empty?
+      Print.info "KubeVirt: fetching golden image #{namespace}/#{image} (#{reference['module_path']})"
+      fetch_box(image, namespace, reference, transport)
+      Print.std "  #{namespace}/#{image} is ready"
+    else
+      derive(image, namespace, reference, transport, nameservers)
+    end
+  end
+
+  # Derive golden image `image` from the stand-in box behind `reference`:
+  #   1. upload the box as <image>-derive-src
+  #   2. boot builder VM <image>-derive on a clone of it, its NIC at VirtualBox's PCI slot
+  #   3. run the derive script in it as root (detached, polled: a dist-upgrade takes a while),
+  #      then reboot it and check SecGen's own key logs in
+  #   4. stop it and clone its disk into <image>; delete the builder and the source
+  # A failed script leaves the builder VM for inspection; the next attempt starts afresh.
+  def self.derive(image, namespace, reference, transport, nameservers)
+    script = File.expand_path(reference['derive_script'], ROOT_DIR)
+    raise FetchError, "the derive script #{script} (#{reference['module_path']}) does not exist" unless File.file?(script)
+
+    source = "#{image}-derive-src"
+    builder = "#{image}-derive"
+    Print.info "KubeVirt: deriving golden image #{namespace}/#{image} (#{reference['module_path']}) by " \
+               "running #{reference['derive_script']} in its stand-in box"
+    kube = ->(args, timeout: 120) { transport.kubectl(args + ['--namespace', namespace], false, timeout: timeout) }
+    kube.call(['delete', 'vm', builder, '--ignore-not-found', '--wait=true'], timeout: 300)
+    kube.call(['delete', 'dv', "#{builder}-root", source, '--ignore-not-found', '--wait=true'], timeout: 300)
+
+    fetch_box(source, namespace, reference, transport)
+    source_size = kube.call(['get', 'pvc', source, '-o', 'jsonpath={.status.capacity.storage}']).strip
+
+    Print.std "  booting builder VM #{namespace}/#{builder}"
+    transport.kubectl(['apply', '--namespace', namespace, '-f', '-'], false,
+                      stdin_data: builder_manifest(builder, namespace, source, source_size, nameservers))
+    rsa_key = transport.usable_key(DERIVE_SSH_KEY)
+    guest = ->(command, key: rsa_key, timeout: 300) { builder_ssh(transport, namespace, builder, key, command, timeout) }
+    wait_for_ssh(transport, guest, builder)
+
+    Print.std "  running #{File.basename(script)} in the builder (a dist-upgrade: this can take an hour)"
+    transport.run_cli(transport.virtctl_cmd,
+                      ['--namespace', namespace, 'scp'] + builder_ssh_args(rsa_key) +
+                        [script, "vagrant@vm/#{builder}:#{DERIVE_GUEST_SCRIPT}"], timeout: 300)
+    guest.call("sudo rm -f #{DERIVE_GUEST_RC} && sudo sh -c '(bash #{DERIVE_GUEST_SCRIPT} > #{DERIVE_GUEST_LOG} 2>&1; " \
+               "echo $? > #{DERIVE_GUEST_RC}) < /dev/null > /dev/null 2>&1 &'")
+    rc = wait_for_script(transport, guest, builder)
+    unless rc.zero?
+      log = guest.call("tail -n 25 #{DERIVE_GUEST_LOG}") rescue '(the log could not be read)'
+      raise FetchError, "the derive script failed (exit #{rc}) in builder VM #{namespace}/#{builder}; " \
+                        "the end of its log (#{DERIVE_GUEST_LOG} in the guest):\n#{log}\n" \
+                        "The builder is kept for inspection (virtctl -n #{namespace} console #{builder}); " \
+                        'the next fetch deletes it and starts again'
+    end
+
+    Print.std '  rebooting the builder to check it boots and takes SecGen\'s SSH key'
+    boot_id = guest.call('cat /proc/sys/kernel/random/boot_id').strip
+    begin
+      guest.call('sudo systemctl reboot', timeout: 60)
+    rescue KubeVirt::TransportError
+      nil # the session drops as the guest goes down
+    end
+    secgen_key = transport.usable_key(transport.ssh_key.to_s.empty? ? KubeVirt::DEFAULT_SSH_KEY : transport.ssh_key)
+    transport.wait_until("builder VM #{builder} to come back up with SecGen's SSH key", timeout: 900, interval: 10) do
+      guest.call('cat /proc/sys/kernel/random/boot_id', key: secgen_key, timeout: 60).strip != boot_id
+    rescue KubeVirt::TransportError
+      false
+    end
+    Print.std "  derived: Debian #{guest.call('cat /etc/debian_version', key: secgen_key).strip}"
+
+    Print.std "  cloning the builder's disk into #{namespace}/#{image}"
+    transport.run_cli(transport.virtctl_cmd, ['--namespace', namespace, 'stop', builder], timeout: 120)
+    transport.wait_until("builder VM #{builder} to stop", timeout: 600, interval: 5) do
+      kube.call(['get', 'vmi', builder, '--ignore-not-found', '-o', 'jsonpath={.metadata.name}']).strip.empty?
+    end
+    size = kube.call(['get', 'pvc', "#{builder}-root", '-o', 'jsonpath={.status.capacity.storage}']).strip
+    transport.kubectl(['apply', '--namespace', namespace, '-f', '-'], false,
+                      stdin_data: golden_clone_manifest(image, namespace, "#{builder}-root", size, reference))
+    transport.wait_until("golden image #{image} to be cloned", timeout: UPLOAD_TIMEOUT, interval: 10) do
+      phase = kube.call(['get', 'dv', image, '-o', 'jsonpath={.status.phase}']).strip
+      raise FetchError, "cloning #{builder}-root into #{namespace}/#{image} failed" if phase == 'Failed'
+
+      phase == 'Succeeded'
+    end
+    kube.call(['delete', 'vm', builder, '--wait=true'], timeout: 300)
+    kube.call(['delete', 'dv', source, '--ignore-not-found'], timeout: 300)
+    Print.std "  #{namespace}/#{image} is ready"
+  end
+
+  def self.builder_ssh_args(key)
+    ['--username', 'vagrant', '--identity-file', key,
+     '--local-ssh-opts=-o StrictHostKeyChecking=no', '--local-ssh-opts=-o UserKnownHostsFile=/dev/null',
+     '--local-ssh-opts=-o LogLevel=ERROR', '--local-ssh-opts=-o IdentitiesOnly=yes',
+     '--local-ssh-opts=-o ServerAliveInterval=30']
+  end
+
+  def self.builder_ssh(transport, namespace, builder, key, command, timeout)
+    transport.run_cli(transport.virtctl_cmd,
+                      ['--namespace', namespace, 'ssh'] + builder_ssh_args(key) + ['-c', command, "vm/#{builder}"],
+                      timeout: timeout)
+  end
+
+  def self.wait_for_ssh(transport, guest, builder)
+    transport.wait_until("builder VM #{builder} to accept SSH", timeout: 900, interval: 10) do
+      guest.call('true', timeout: 60)
+      true
+    rescue KubeVirt::TransportError
+      false
+    end
+  end
+
+  # Poll the detached script until it writes its exit status. Silence is not success: a script
+  # that is neither running nor finished (the guest rebooted, or it was killed) is an error.
+  def self.wait_for_script(transport, guest, builder)
+    status = "if [ -e #{DERIVE_GUEST_RC} ]; then echo \"rc=$(cat #{DERIVE_GUEST_RC})\"; " \
+             "elif pgrep -f '#{DERIVE_GUEST_PGREP}' >/dev/null; then " \
+             "echo running; else echo lost; fi; tail -n 1 #{DERIVE_GUEST_LOG}"
+    deadline = Time.now + DERIVE_TIMEOUT
+    failures = 0
+    polls = 0
+    loop do
+      begin
+        out = guest.call(status, timeout: 120)
+        failures = 0
+      rescue KubeVirt::TransportError => e
+        failures += 1
+        raise FetchError, "lost contact with builder VM #{builder}: #{e.message}" if failures >= DERIVE_SSH_FAILURES
+
+        sleep DERIVE_POLL
+        next
+      end
+      state, last = out.lines.map(&:strip)
+      return state.delete_prefix('rc=').to_i if state.to_s.start_with?('rc=')
+      raise FetchError, "the derive script in builder VM #{builder} is neither running nor finished" if state == 'lost'
+      raise FetchError, "the derive script did not finish in #{DERIVE_TIMEOUT / 3600} hours" if Time.now > deadline
+
+      Print.std "  ... #{last.to_s[0, 120]}" if (polls % 10).zero?
+      polls += 1
+      sleep DERIVE_POLL
+    end
+  end
+
+  def self.builder_manifest(builder, namespace, source, size, nameservers)
+    { 'apiVersion' => 'kubevirt.io/v1', 'kind' => 'VirtualMachine',
+      'metadata' => { 'name' => builder, 'labels' => { 'app.kubernetes.io/part-of' => 'secgen', 'secgen.io/role' => 'derive' } },
+      'spec' => {
+        'runStrategy' => 'Always',
+        'dataVolumeTemplates' => [{ 'metadata' => { 'name' => "#{builder}-root" },
+                                    'spec' => { 'source' => { 'pvc' => { 'name' => source, 'namespace' => namespace } },
+                                                'storage' => { 'accessModes' => ['ReadWriteOnce'],
+                                                               'resources' => { 'requests' => { 'storage' => size } } } } }],
+        'template' => {
+          'metadata' => { 'labels' => { 'kubevirt.io/domain' => builder, 'app.kubernetes.io/part-of' => 'secgen' } },
+          'spec' => {
+            'dnsPolicy' => 'None', 'dnsConfig' => { 'nameservers' => nameservers },
+            'domain' => {
+              'machine' => { 'type' => 'q35' }, 'cpu' => { 'cores' => 2 }, 'memory' => { 'guest' => '2048Mi' },
+              'devices' => { 'disks' => [{ 'name' => 'root', 'disk' => { 'bus' => 'virtio' } }],
+                             'interfaces' => [{ 'name' => 'default', 'masquerade' => {}, 'pciAddress' => DERIVE_PCI_ADDRESS }] }
+            },
+            'networks' => [{ 'name' => 'default', 'pod' => {} }],
+            'volumes' => [{ 'name' => 'root', 'dataVolume' => { 'name' => "#{builder}-root" } }]
+          }
+        }
+      } }.to_json
+  end
+
+  def self.golden_clone_manifest(image, namespace, pvc, size, reference)
+    { 'apiVersion' => 'cdi.kubevirt.io/v1beta1', 'kind' => 'DataVolume',
+      'metadata' => { 'name' => image, 'labels' => { 'app.kubernetes.io/part-of' => 'secgen' },
+                      'annotations' => { 'cdi.kubevirt.io/storage.bind.immediate.requested' => 'true',
+                                         'secgen.io/derived-from' => reference['url'],
+                                         'secgen.io/derive-script' => reference['derive_script'] } },
+      'spec' => { 'source' => { 'pvc' => { 'name' => pvc, 'namespace' => namespace } },
+                  'storage' => { 'accessModes' => ['ReadWriteOnce'], 'resources' => { 'requests' => { 'storage' => size } } } } }.to_json
+  end
+  private_class_method :builder_ssh_args, :builder_ssh, :wait_for_ssh, :wait_for_script,
+                       :builder_manifest, :golden_clone_manifest
+
+  # Download the box behind `reference` and upload its disk as PVC `image` in `namespace`.
+  def self.fetch_box(image, namespace, reference, transport)
     source = resolve(reference)
-    Print.info "KubeVirt: fetching golden image #{namespace}/#{image} from #{source['box']} " \
-               "#{source['version']} (#{reference['module_path']})"
+    name = source['box'].to_s.empty? ? File.basename(URI(source['url']).path) : "#{source['box']} #{source['version']}"
+    Print.std "  box: #{name.strip}"
     if source['checksum'].to_s.empty?
       Print.err "  warning: #{source['url']} comes with no checksum: the download cannot be verified"
     end
@@ -142,7 +347,7 @@ class KubeVirtGolden
 
       upload(transport, namespace, image, qcow2, gib)
     end
-    Print.std "  #{namespace}/#{image} is ready (box kept in #{File.dirname(box)} for next time)"
+    Print.std "  uploaded (the box is kept in #{File.dirname(box)} for next time)"
   end
 
   # Download into the cache, resuming a partial file, and verify it. Returns the path.

@@ -140,7 +140,7 @@ class KubeVirtFunctions
   # template cannot silently depend on something that is not set.
   class TemplateContext
     attr_accessor :vm_name, :system_name, :hostname, :memory, :cpus, :namespace, :storage_class, :golden_namespace,
-                  :golden_image, :disk_size, :dns_nameservers, :dns_policy, :modules, :puppet_root, :puppet_system_dir, :nad_networks
+                  :golden_image, :disk_size, :dns_nameservers, :dns_policy, :package_mirror, :modules, :puppet_root, :puppet_system_dir, :nad_networks
     # Lab networking and placement (kubevirt_vm.yaml.erb) and the lab's own networks
     # (kubevirt_nad.yaml.erb / kubevirt_ovn.yaml.erb).
     attr_accessor :lab_interfaces, :placement, :lab_id, :lab_network_backend
@@ -223,6 +223,18 @@ class KubeVirtFunctions
   # (a link-local address on some distributions), which the guest equally cannot reach -- both verified on
   # the cluster. So the provider always sets dnsPolicy None plus an explicit nameserver,
   # defaulting to a public resolver, and never depends on the cluster's DNS.
+  # The guest's secgen_package_mirror fact (see secgen_functions::mirror_url): KubeVirt guests are
+  # KVM, which mirror_url would otherwise take for Hacktivity's Proxmox/oVirt and send to its
+  # 172.33.0.44 mirror, unreachable from anywhere else. 'none' (upstream URLs) unless
+  # --kubevirt-package-mirror names one.
+  def self.package_mirror(options)
+    mirror = options[:kubevirtpackagemirror].to_s.strip
+    return 'none' if mirror.empty?
+    raise BuildError, "--kubevirt-package-mirror must be an http(s) URL, not '#{mirror}'" unless mirror.match?(%r{\Ahttps?://[A-Za-z0-9._~:/%-]+\z}i)
+
+    mirror
+  end
+
   def self.dns_nameservers(options)
     configured = options[:kubevirtdns].to_s.split(/[,\s]+/).reject { |nameserver| nameserver.empty? }
     configured.empty? ? DEFAULT_DNS_NAMESERVERS.dup : configured
@@ -431,7 +443,7 @@ class KubeVirtFunctions
                           "golden images' in README-KubeVirt.md)"
       end
       ensure_golden_namespace(transport, namespace)
-      KubeVirtGolden.fetch(image, namespace, reference, transport)
+      KubeVirtGolden.fetch(image, namespace, reference, transport, nameservers: dns_nameservers(options))
     end
   rescue KubeVirtGolden::FetchError, KubeVirt::TransportError => e
     raise BuildError, "cannot fetch a golden image: #{e.message}"
@@ -566,6 +578,7 @@ class KubeVirtFunctions
     # "Default") the node's resolver, so an explicit nameserver is mandatory. See
     # self.dns_nameservers.
     context.dns_policy = 'None'
+    context.package_mirror = package_mirror(options)
     context.modules = modules
     context.puppet_root = GUEST_ASSET_DIR
     context.puppet_system_dir = "#{GUEST_ASSET_DIR}/puppet/#{system.name}"

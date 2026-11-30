@@ -35,6 +35,15 @@ rescue LoadError
   # Vagrant-only projects don't ship the proxmox client; that's fine.
 end
 
+# KubeVirt transport (virtctl). Optional: only used when the project was built with the
+# KubeVirt provider (a kubevirt_test_context.json sits in the project root). Copied into
+# the project lib alongside this file at build time.
+begin
+  require_relative './kubevirt_connection'
+rescue LoadError
+  # Projects built for the other providers don't ship the KubeVirt transport; that's fine.
+end
+
 class PostProvisionTest
   STATUSES = %w[PASS FAIL SKIP].freeze
   EXIT_CODES = { 'PASS' => 0, 'FAIL' => 1, 'SKIP' => 2 }.freeze
@@ -200,7 +209,7 @@ class PostProvisionTest
     if port.nil? || port.to_i <= 0
       return skip_check("service up", "No port to test for #{self.module_name} (no 'port' input)", tier: tier)
     end
-    port_open = proxmox? ? guest_port_listening?(port) : is_port_open?(system_ip, port)
+    port_open = guest_exec? ? guest_port_listening?(port) : is_port_open?(system_ip, port)
     if port_open
       pass_check("port #{port} open", "Port #{port} is open at #{ip_label} (#{get_system_name})!", tier: tier)
     else
@@ -346,6 +355,30 @@ class PostProvisionTest
     # of vagrant ssh (no guest network path is needed, and it survives net0
     # teardown). This is just run_on_system targeting ourselves.
     return run_on_system(get_system_name, args, timeout: timeout) if proxmox?
+    if kubevirt?
+      # Run the command in the guest over virtctl. The transport reports a non-zero guest
+      # status as CommandFailed, which carries the guest's own streams: pass those back, never
+      # the exception message - it contains the command line, so a test whose match string
+      # appears in its own command would otherwise pass whenever the command failed. A
+      # transport failure (virtctl timed out or could not start) has no guest output at all:
+      # its message (which also names the command) is reported as a warning, and the streams
+      # get a command-free note, since callers match against stderr too.
+      #
+      # As root, as on Proxmox (the guest agent runs commands as root, and the tests are written
+      # for that: /usr/sbin tools, /etc/shadow, mode-600 files). Encoded as on Proxmox too, so
+      # the command reaches `bash -lc` as one argument whatever quotes it holds.
+      wrapped = "c=$(echo #{Base64.strict_encode64(args.to_s)} | base64 -d) && exec sudo -n bash -lc \"$c\""
+      begin
+        return { stdout: kubevirt_connection.ssh(kubevirt_vm_name, wrapped, timeout: timeout),
+                 stderr: '', exit_status: 0 }
+      rescue KubeVirt::CommandFailed => e
+        return { stdout: e.stdout.to_s, stderr: e.stderr.to_s, exit_status: e.exit_status || 1 }
+      rescue KubeVirt::TransportError => e
+        self.outputs << "WARNING: could not run a command on #{kubevirt_vm_name} over virtctl: #{e.message}"
+        return { stdout: '', stderr: "(no output: virtctl could not reach #{kubevirt_vm_name})",
+                 exit_status: 255 }
+      end
+    end
     # argv form: no local shell, so quotes in args reach the guest intact.
     vagrant = File.executable?('/usr/bin/vagrant') ? '/usr/bin/vagrant' : 'vagrant'
     vagrant_ssh = -> { Open3.capture3(vagrant, 'ssh', get_system_name, '-c', args, chdir: get_project_path) }
@@ -1177,7 +1210,7 @@ class PostProvisionTest
   # this host. Returns {status:, body:, error:}.
   def http_get(path, port: self.port, scheme: 'http')
     path = "/#{path}" unless path.start_with?('/')
-    return host_http_get(path, port, scheme) unless proxmox?
+    return host_http_get(path, port, scheme) unless guest_exec?
 
     response = guest_http_get('127.0.0.1', path, port, scheme)
     if response[:status].to_i == 0
@@ -1196,6 +1229,12 @@ class PostProvisionTest
     return @test_context if defined?(@test_context)
     ctx_path = "#{get_project_path}/test_context.json"
     @test_context = File.exist?(ctx_path) ? JSON.parse(File.read(ctx_path)) : nil
+  end
+
+  # Are commands and network probes run inside the guest (Proxmox's guest agent, KubeVirt's
+  # virtctl) rather than from here? Neither has a network path from the host into the guest.
+  def guest_exec?
+    proxmox? || kubevirt?
   end
 
   def proxmox?
@@ -1253,6 +1292,18 @@ class PostProvisionTest
       # first non-loopback IPv4 from agent/network-get-interfaces (our own guest)
       ip = other_system_ip(get_system_name)
       skip!("Could not determine #{get_system_name}'s IP via the QEMU Guest Agent") if ip.nil?
+      return ip
+    end
+    if kubevirt?
+      # The guest's address on the cluster pod network. Phase 1 is masquerade-only, so this
+      # address is NOT reachable from here: it labels the guest in test output, and anything
+      # that has to touch the guest goes over virtctl. A missing address means the VM is not
+      # running, which the tests should report rather than skip.
+      ip = kubevirt_connection.vmi_ip(kubevirt_vm_name).to_s
+      if ip.empty?
+        puts 'WARNING: Could not determine the guest IP from the VirtualMachineInstance'
+        return 'unknown'
+      end
       return ip
     end
     vagrant_file_path = "#{get_project_path}/Vagrantfile"
@@ -1336,6 +1387,40 @@ class PostProvisionTest
     false
   end
 
+  ########################
+  # KubeVirt (virtctl)   #
+  ########################
+
+  # Memoised {namespace, ssh_key} (and kubeconfig path, if one was given) from the project,
+  # or nil if this isn't a KubeVirt build.
+  def kubevirt_context
+    return @kubevirt_context if defined?(@kubevirt_context)
+    ctx_path = "#{get_project_path}/kubevirt_test_context.json"
+    @kubevirt_context = File.exist?(ctx_path) ? JSON.parse(File.read(ctx_path)) : nil
+  end
+
+  def kubevirt?
+    !kubevirt_context.nil? && defined?(KubeVirt)
+  end
+
+  # KubeVirt object names must be valid DNS-1123 labels. Mirrors KubeVirtFunctions.vm_name
+  # in lib/helpers/kubevirt.rb.
+  def kubevirt_vm_name
+    name = get_system_name.to_s.downcase.gsub(/[^a-z0-9-]+/, '-')
+    name = name.sub(/\A-+/, '').sub(/-+\z/, '')
+    name = 'secgen-vm' if name.empty?
+    name[0, 63].sub(/-+\z/, '')
+  end
+
+  def kubevirt_connection
+    return @kubevirt_connection if @kubevirt_connection
+    # The ssh key path is recorded in the project: the copy of the transport in the project
+    # lib cannot find the SecGen one on its own.
+    @kubevirt_connection = KubeVirt.new(kubevirt_context['namespace'],
+                                        kubeconfig: kubevirt_context['kubeconfig'],
+                                        ssh_key: kubevirt_context['ssh_key'])
+  end
+
   private
 
   # Legacy tests push "PASSED: ..." / "FAILED: ..." lines; record them as checks.
@@ -1402,7 +1487,7 @@ class PostProvisionTest
   end
 
   def read_banner(port, send: nil)
-    if proxmox?
+    if guest_exec?
       cmd = "timeout 10 bash -c 'exec 3<>/dev/tcp/127.0.0.1/#{port.to_i} || exit 1; " \
             "[ -n \"$1\" ] && printf \"%s\\r\\n\" \"$1\" >&3; timeout 3 cat <&3' _ " \
             "#{Shellwords.escape(send.to_s)} 2>/dev/null | head -c 4096"
@@ -1495,7 +1580,7 @@ class PostProvisionTest
       module_path: repo_module_path,
       test: self.class.name,
       system: get_system_name,
-      backend: proxmox? ? 'proxmox-guest-agent' : 'vagrant',
+      backend: proxmox? ? 'proxmox-guest-agent' : (kubevirt? ? 'kubevirt-virtctl' : 'vagrant'),
       started_at: (@started_at || finished).iso8601,
       duration_s: (finished - (@started_at || finished)).round(1),
       status: status,

@@ -248,9 +248,11 @@ For Proxmox, use this Vagrant plugin: https://github.com/cliffe/vagrant-proxmox/
 
 For KubeVirt, there is no Vagrant plugin: SecGen drives the build itself, applying a
 `VirtualMachine` per system (cloning a golden base image) and provisioning the guests over
-`virtctl`. See [README-KubeVirt.md](README-KubeVirt.md) for preparing the golden images, the
-cluster RBAC that cross-namespace clones need, the CLI options, and the phase 1 networking
-limitation (pod/masquerade only).
+`virtctl`. Scenario networks become interfaces on the lab's own L2 segments (Kube-OVN logical
+switches, or node-local bridges), with the addresses SecGen assigned. See
+[README-KubeVirt.md](README-KubeVirt.md) for the golden images, the cluster RBAC that
+cross-namespace clones need, the CLI options, and what the networking can and cannot express;
+[README-KubeVirt-Cluster.md](README-KubeVirt-Cluster.md) covers what the cluster must provide.
 
 You will typically need to create a Debian Buster base VM, broadly following these instructions: https://github.com/cliffe/SecGen/blob/master/README-Creating-Bases.md
 

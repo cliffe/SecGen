@@ -1295,10 +1295,11 @@ class PostProvisionTest
       return ip
     end
     if kubevirt?
-      # The guest's address on the cluster pod network. Phase 1 is masquerade-only, so this
-      # address is NOT reachable from here: it labels the guest in test output, and anything
-      # that has to touch the guest goes over virtctl. A missing address means the VM is not
-      # running, which the tests should report rather than skip.
+      # The guest's address on the cluster pod network (its masquerade interface; lab-network
+      # addresses are on the other interfaces). It is NOT reachable from here: it labels the
+      # guest in test output, and anything that has to touch the guest goes over virtctl. A
+      # missing address means the VM is not running, which the tests should report rather
+      # than skip.
       ip = kubevirt_connection.vmi_ip(kubevirt_vm_name).to_s
       if ip.empty?
         puts 'WARNING: Could not determine the guest IP from the VirtualMachineInstance'

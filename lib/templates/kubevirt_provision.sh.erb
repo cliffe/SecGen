@@ -23,8 +23,9 @@
 #                  that infrastructure's package mirror (--kubevirt-package-mirror).
 #   4. puppet    - one puppet apply per selected module.
 #
-# Phase 1 has no isolated-L2/VLAN networking: the guest only has an address on the
-# cluster pod network (see README-KubeVirt.md).
+# Lab-network interfaces need no step here: their addresses are pinned in the cluster
+# (Kube-OVN or whereabouts) and KubeVirt hands them to the guest (see "Networking" in
+# README-KubeVirt.md).
 set -uo pipefail
 
 PUPPET_ROOT="<%= puppet_root %>"

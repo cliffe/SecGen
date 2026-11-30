@@ -38,9 +38,9 @@ in its `secgen_metadata.xml`, next to `esxi_url` and `proxmox_template`. Store t
 publishing the base: it is never modified, so it can be reused by every lab. Everything in
 this guide applies to it (puppet, the insecure keys in `vagrant`'s `authorized_keys`,
 passwordless sudo, fresh apt package lists); the only difference is the packaging step - see
-[README-KubeVirt.md](README-KubeVirt.md) for how the base is uploaded as a PVC, the cluster
-RBAC that cross-namespace clones need, and the phase 1 networking limitation
-(pod/masquerade only).
+[README-KubeVirt.md](README-KubeVirt.md) for how the image is fetched from the base's Vagrant
+box (or derived from a stand-in box with `<kubevirt_derive_script>`) and uploaded as a PVC, and
+the cluster RBAC that cross-namespace clones need.
 
 ## Updating repository certificates
 

@@ -1,0 +1,53 @@
+# SecGen development container for the KubeVirt provider, the counterpart of the
+# VirtualBox image in docker/Dockerfile. It has no VirtualBox or Vagrant: KubeVirt labs are
+# driven entirely with kubectl and virtctl against a cluster's API, so the container needs
+# no privileges or kernel drivers, and runs the same under Docker or as a Kubernetes pod.
+# docker/secgen-dev.sh builds and runs it either way; see docker/README.md.
+#
+#   docker build -f docker/Dockerfile.dev -t secgen-dev .
+
+ARG UBUNTU_VERSION=24.04
+FROM ubuntu:${UBUNTU_VERSION}
+
+# Keep these in step with scripts/kubevirt-rke2-setup (RKE2_VERSION, KUBEVIRT_VERSION)
+ARG KUBECTL_VERSION=v1.37.2
+ARG KUBEVIRT_VERSION=v1.10.0
+# Set by BuildKit (amd64, arm64); falls back to the build machine's architecture
+ARG TARGETARCH
+
+ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8
+
+# The native install's packages (README.md), minus VirtualBox/Vagrant, plus what the
+# KubeVirt provider shells out to (ssh, tar) and qemu-img for preparing golden images
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates curl wget gpg sudo git openssh-client rsync tar procps iproute2 less \
+      ruby-full ruby-dev build-essential patch pkg-config zlib1g-dev liblzma-dev \
+      imagemagick exiftool libpq-dev libcurl4-openssl-dev libxml2-dev libxslt1-dev \
+      graphviz libgraphviz-dev libpcap-dev libsqlite3-dev libgpgme-dev libyaml-dev libffi-dev libssl-dev \
+      qemu-utils \
+ && rm -rf /var/lib/apt/lists/*
+
+# Downloaded to /tmp, then installed: when the image is built in a cluster (BuildKit, no
+# AppArmor profile of its own), a host's AppArmor profile for curl (openSUSE has one) applies
+# to this curl too, and it may not create files in /usr/local/bin
+RUN arch=${TARGETARCH:-$(dpkg --print-architecture)} && cd /tmp \
+ && curl -fsSLo kubectl "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/${arch}/kubectl" \
+ && echo "$(curl -fsSL "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/${arch}/kubectl.sha256")  kubectl" | sha256sum -c - \
+ && curl -fsSLo virtctl "https://github.com/kubevirt/kubevirt/releases/download/${KUBEVIRT_VERSION}/virtctl-${KUBEVIRT_VERSION}-linux-${arch}" \
+ && install -m 755 kubectl virtctl /usr/local/bin/ \
+ && rm kubectl virtctl
+
+# Gems are installed system-wide from SecGen's Gemfile.lock, as in the native install
+COPY Gemfile Gemfile.lock /tmp/secgen-gems/
+RUN cd /tmp/secgen-gems && gem install --no-document bundler -v '~> 2.4' \
+ && bundle config set --global silence_root_warning true \
+ && bundle install --jobs "$(nproc)" \
+ && rm -rf /tmp/secgen-gems
+
+# Same entrypoint as the VirtualBox image: commands run as the host user (HOST_UID/HOST_GID),
+# so files written into the mounted checkout belong to them. ssh (virtctl ssh) needs that
+# user to exist in /etc/passwd, which is why the container starts as root and drops to it.
+COPY docker/entrypoint.sh /usr/local/bin/secgen-entrypoint
+WORKDIR /secgen
+ENTRYPOINT ["/usr/local/bin/secgen-entrypoint"]
+CMD ["ruby", "secgen.rb", "--help"]

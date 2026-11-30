@@ -425,7 +425,23 @@ class KubeVirt
   rescue Errno::ESRCH
     nil
   rescue Errno::EPERM, Errno::EACCES => e
-    # Cleanup runs in ensure blocks: raising here would hide the error that got us there
-    Print.err "could not stop process #{pid} (#{e.message}); it may still be running"
+    # Cleanup runs in ensure blocks: raising here would hide the error that got us there. Still
+    # try SIGKILL, and reap the child if it has gone, so it is not left behind as a zombie.
+    killed = begin
+      Process.kill('KILL', pid)
+      true
+    rescue StandardError
+      false
+    end
+    reaped = begin
+      Timeout.timeout(killed ? 10 : 1) { Process.wait(pid) }
+      true
+    rescue Timeout::Error, Errno::ECHILD
+      false
+    end
+    unless reaped
+      Print.err "could not stop process #{pid} (#{e.message}): it is still running, and holds its port " \
+                "until it is stopped by hand (kill #{pid})"
+    end
   end
 end

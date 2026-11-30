@@ -874,7 +874,12 @@ def destroy_project_command(project_dir, options)
       Print.err "Keeping #{project_dir} for manual cleanup (re-run destroy-project or kubevirt-destroy)."
       exit 1
     end
-    unless options[:keepdir]
+    if !options[:system].to_s.empty?
+      # Only one system's VM went, and the lab networks stay: the project is still needed to
+      # destroy the rest
+      Print.info "Keeping #{project_dir}: --system deleted only that system's VM (destroy-project " \
+                 'without --system deletes the rest of the lab and the project)'
+    elsif !options[:keepdir]
       FileUtils.rm_rf(File.expand_path(project_dir))
       Print.info "Removed #{project_dir}"
     end

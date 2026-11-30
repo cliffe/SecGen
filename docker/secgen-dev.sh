@@ -196,6 +196,22 @@ k8s_start() {
   make_box_cache
   k8s_base
   k8s_build "$img"
+  # Not containerd's AppArmor profile (Ubuntu): commands come in by kubectl exec, which labels
+  # them apart from the container, and the profile then refuses signals between them, so SecGen
+  # could not stop the port-forwards it starts. This pod is cluster-admin already; the profile
+  # would add little. securityContext.appArmorProfile is Kubernetes 1.30+; older clusters
+  # reject the field, and take the (since deprecated) annotation instead.
+  local minor apparmor_annotation='' apparmor_context=''
+  minor=$(kubectl get --raw /version | sed -n 's/.*"minor": *"\([0-9]*\).*/\1/p')
+  if [ "${minor:-0}" -ge 30 ]; then
+    apparmor_context='
+        securityContext:
+          appArmorProfile: {type: Unconfined}'
+  else
+    apparmor_annotation='
+      annotations:
+        container.apparmor.security.beta.kubernetes.io/secgen: unconfined'
+  fi
   kubectl apply -f - <<EOF
 apiVersion: apps/v1
 kind: Deployment
@@ -212,7 +228,7 @@ spec:
   template:
     metadata:
       labels:
-        app: secgen-dev
+        app: secgen-dev$apparmor_annotation
     spec:
       serviceAccountName: secgen-dev
       nodeSelector: {kubernetes.io/hostname: "$node"}
@@ -222,13 +238,7 @@ spec:
         image: $img
         # Built on the node by the Job above, never pulled
         imagePullPolicy: Never
-        args: [sleep, infinity]
-        # Not containerd's AppArmor profile (Ubuntu): commands come in by kubectl exec, which
-        # labels them apart from the container, and the profile then refuses signals between
-        # them, so SecGen could not stop the port-forwards it starts. This pod is cluster-admin
-        # already; the profile would add little.
-        securityContext:
-          appArmorProfile: {type: Unconfined}
+        args: [sleep, infinity]$apparmor_context
         env:
         - {name: HOST_UID, value: "$host_uid"}
         - {name: HOST_GID, value: "$host_gid"}

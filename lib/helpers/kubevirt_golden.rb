@@ -170,6 +170,12 @@ class KubeVirtGolden
     script = File.expand_path(reference['derive_script'], ROOT_DIR)
     raise FetchError, "the derive script #{script} (#{reference['module_path']}) does not exist" unless File.file?(script)
 
+    # The derived image must take the key lab builds log in with. The derive script installs
+    # Vagrant's ed25519 insecure key (the default); a --kubevirt-ssh-key's public half is added.
+    default_key = transport.usable_key(KubeVirt::DEFAULT_SSH_KEY)
+    secgen_key = transport.ssh_key.to_s.empty? ? default_key : transport.ssh_key
+    secgen_pub = secgen_key == default_key ? nil : public_key(secgen_key)
+
     source = "#{image}-derive-src"
     builder = "#{image}-derive"
     Print.info "KubeVirt: deriving golden image #{namespace}/#{image} (#{reference['module_path']}) by " \
@@ -192,8 +198,11 @@ class KubeVirtGolden
     transport.run_cli(transport.virtctl_cmd,
                       ['--namespace', namespace, 'scp'] + builder_ssh_args(rsa_key) +
                         [script, "vagrant@vm/#{builder}:#{DERIVE_GUEST_SCRIPT}"], timeout: 300)
-    guest.call("sudo rm -f #{DERIVE_GUEST_RC} && sudo sh -c '(bash #{DERIVE_GUEST_SCRIPT} > #{DERIVE_GUEST_LOG} 2>&1; " \
-               "echo $? > #{DERIVE_GUEST_RC}) < /dev/null > /dev/null 2>&1 &'")
+    # The status is written to a temporary file and renamed, so a poll never reads it half-written
+    guest.call("sudo rm -f #{DERIVE_GUEST_RC} #{DERIVE_GUEST_RC}.tmp && " \
+               "sudo sh -c '(bash #{DERIVE_GUEST_SCRIPT} > #{DERIVE_GUEST_LOG} 2>&1; " \
+               "echo $? > #{DERIVE_GUEST_RC}.tmp; mv #{DERIVE_GUEST_RC}.tmp #{DERIVE_GUEST_RC}) " \
+               "< /dev/null > /dev/null 2>&1 &'")
     rc = wait_for_script(transport, guest, builder)
     unless rc.zero?
       log = guest.call("tail -n 25 #{DERIVE_GUEST_LOG}") rescue '(the log could not be read)'
@@ -203,6 +212,10 @@ class KubeVirtGolden
                         'the next fetch deletes it and starts again'
     end
 
+    if secgen_pub
+      Print.std "  adding the public half of #{transport.ssh_key} to the vagrant user's authorized_keys"
+      guest.call("echo '#{secgen_pub}' | sudo tee -a /home/vagrant/.ssh/authorized_keys > /dev/null")
+    end
     Print.std '  rebooting the builder to check it boots and takes SecGen\'s SSH key'
     boot_id = guest.call('cat /proc/sys/kernel/random/boot_id').strip
     begin
@@ -210,7 +223,6 @@ class KubeVirtGolden
     rescue KubeVirt::TransportError
       nil # the session drops as the guest goes down
     end
-    secgen_key = transport.usable_key(transport.ssh_key.to_s.empty? ? KubeVirt::DEFAULT_SSH_KEY : transport.ssh_key)
     transport.wait_until("builder VM #{builder} to come back up with SecGen's SSH key", timeout: 900, interval: 10) do
       guest.call('cat /proc/sys/kernel/random/boot_id', key: secgen_key, timeout: 60).strip != boot_id
     rescue KubeVirt::TransportError
@@ -224,17 +236,40 @@ class KubeVirtGolden
       kube.call(['get', 'vmi', builder, '--ignore-not-found', '-o', 'jsonpath={.metadata.name}']).strip.empty?
     end
     size = kube.call(['get', 'pvc', "#{builder}-root", '-o', 'jsonpath={.status.capacity.storage}']).strip
-    transport.kubectl(['apply', '--namespace', namespace, '-f', '-'], false,
-                      stdin_data: golden_clone_manifest(image, namespace, "#{builder}-root", size, reference))
-    transport.wait_until("golden image #{image} to be cloned", timeout: UPLOAD_TIMEOUT, interval: 10) do
-      phase = kube.call(['get', 'dv', image, '-o', 'jsonpath={.status.phase}']).strip
-      raise FetchError, "cloning #{builder}-root into #{namespace}/#{image} failed" if phase == 'Failed'
+    begin
+      transport.kubectl(['apply', '--namespace', namespace, '-f', '-'], false,
+                        stdin_data: golden_clone_manifest(image, namespace, "#{builder}-root", size, reference))
+      transport.wait_until("golden image #{image} to be cloned", timeout: UPLOAD_TIMEOUT, interval: 10) do
+        phase = kube.call(['get', 'dv', image, '-o', 'jsonpath={.status.phase}']).strip
+        raise FetchError, "cloning #{builder}-root into #{namespace}/#{image} failed" if phase == 'Failed'
 
-      phase == 'Succeeded'
+        phase == 'Succeeded'
+      end
+    rescue StandardError
+      # An unfinished golden DataVolume blocks every later build (golden_image_present?): remove it.
+      # The builder stays, as for a failed script.
+      Print.err "  the clone failed: removing #{namespace}/#{image} so the next run can derive it again"
+      delete_quietly(transport, namespace, image)
+      raise
     end
     kube.call(['delete', 'vm', builder, '--wait=true'], timeout: 300)
     kube.call(['delete', 'dv', source, '--ignore-not-found'], timeout: 300)
     Print.std "  #{namespace}/#{image} is ready"
+  end
+
+  # The public half of a private key (ssh-keygen -y): key type and data only, no comment
+  def self.public_key(key)
+    out, err, status = Open3.capture3('ssh-keygen', '-y', '-P', '', '-f', key)
+    unless status.success?
+      raise FetchError, "cannot read the public half of #{key} (ssh-keygen -y: #{err.strip}); " \
+                        'a derived golden image needs it to take that key (a key with a passphrase cannot be used)'
+    end
+    fields = out.split
+    raise FetchError, "ssh-keygen -y gave no public key for #{key}" if fields.size < 2
+
+    fields.first(2).join(' ')
+  rescue Errno::ENOENT
+    raise FetchError, 'ssh-keygen is needed to derive a golden image for --kubevirt-ssh-key, and is not installed here'
   end
 
   def self.builder_ssh_args(key)
@@ -280,8 +315,12 @@ class KubeVirtGolden
         next
       end
       state, last = out.lines.map(&:strip)
-      return state.delete_prefix('rc=').to_i if state.to_s.start_with?('rc=')
-      raise FetchError, "the derive script in builder VM #{builder} is neither running nor finished" if state == 'lost'
+      if state.to_s.start_with?('rc=')
+        # Only a number is a status: anything else is read as still running, never as success
+        return Integer(state.delete_prefix('rc='), 10) if state.match?(/\Arc=\d+\z/)
+      elsif state == 'lost'
+        raise FetchError, "the derive script in builder VM #{builder} is neither running nor finished"
+      end
       raise FetchError, "the derive script did not finish in #{DERIVE_TIMEOUT / 3600} hours" if Time.now > deadline
 
       Print.std "  ... #{last.to_s[0, 120]}" if (polls % 10).zero?
@@ -324,7 +363,7 @@ class KubeVirtGolden
       'spec' => { 'source' => { 'pvc' => { 'name' => pvc, 'namespace' => namespace } },
                   'storage' => { 'accessModes' => ['ReadWriteOnce'], 'resources' => { 'requests' => { 'storage' => size } } } } }.to_json
   end
-  private_class_method :builder_ssh_args, :builder_ssh, :wait_for_ssh, :wait_for_script,
+  private_class_method :public_key, :builder_ssh_args, :builder_ssh, :wait_for_ssh, :wait_for_script,
                        :builder_manifest, :golden_clone_manifest
 
   # Download the box behind `reference` and upload its disk as PVC `image` in `namespace`.
@@ -427,6 +466,14 @@ class KubeVirtGolden
   end
 
   def self.upload(transport, namespace, image, qcow2, gib)
+    # A DataVolume there already is another run's upload (callers check for, or delete, a stale
+    # one first): leave it alone rather than upload over it, or delete it if this upload fails
+    unless transport.kubectl(['get', 'datavolume', image, '--namespace', namespace, '--ignore-not-found',
+                              '-o', 'jsonpath={.metadata.name}'], false, timeout: 60).strip.empty?
+      raise FetchError, "#{namespace}/#{image} appeared while this run was fetching it (another build " \
+                        'uploading it?): wait for that one, or delete the DataVolume and run again'
+    end
+    created = true
     Print.std "  uploading to #{namespace}/#{image} (#{gib}Gi) through CDI's upload proxy"
     transport.with_service_port_forward(CDI_NAMESPACE, CDI_UPLOAD_SERVICE, 443) do |port|
       # --force-bind: with a WaitForFirstConsumer storage class (local-path) the PVC would
@@ -437,14 +484,27 @@ class KubeVirtGolden
                          '--insecure', '--force-bind', '--wait-secs=600'],
                         timeout: UPLOAD_TIMEOUT)
     end
-  rescue StandardError
+  rescue StandardError => e
     # A failed upload leaves the DataVolume waiting for one, which the next run would take for
-    # an image in progress: it is ours, so remove it
-    Print.err "  upload failed: removing #{namespace}/#{image} so the next run can fetch it again"
-    transport.kubectl(['delete', 'datavolume', image, '--namespace', namespace, '--ignore-not-found'],
-                      false, timeout: 120)
+    # an image in progress: it is ours, so remove it. Not when virtctl found one already there
+    # (another run won the race to create it).
+    if created && !e.message.match?(/already exists/i)
+      Print.err "  upload failed: removing #{namespace}/#{image} so the next run can fetch it again"
+      delete_quietly(transport, namespace, image)
+    end
     raise
   end
+
+  # Cleanup after a failure: a failure of its own is reported, not raised, so the error that
+  # led here (perhaps the cluster itself being unreachable) is the one the user sees
+  def self.delete_quietly(transport, namespace, datavolume)
+    transport.kubectl(['delete', 'datavolume', datavolume, '--namespace', namespace, '--ignore-not-found'],
+                      false, timeout: 120)
+  rescue StandardError => e
+    Print.err "  could not remove #{namespace}/#{datavolume} (#{e.message.lines.first.to_s.strip}): " \
+              "delete it by hand (kubectl -n #{namespace} delete datavolume #{datavolume})"
+  end
+  private_class_method :delete_quietly
 
   # curl, tar and qemu-img run to completion (download handles its own retries)
   def self.run!(argv)
@@ -463,7 +523,8 @@ class KubeVirtGolden
   # The Content-Length the server reports for url (after redirects), or nil.
   def self.remote_size(url)
     length = http_request(Net::HTTP::Head, url, HTTP_REDIRECTS)['content-length']
-    length.to_s.empty? ? nil : length.to_i
+    # A missing or zero length is unknown: a 0 would also divide the progress line by zero
+    length.to_i.positive? ? length.to_i : nil
   rescue FetchError
     nil
   end

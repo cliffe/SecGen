@@ -38,8 +38,11 @@ class KubeVirtGolden
   # Filesystem overhead on the PVC, as for scripts/kubevirt-rke2-setup --golden-image
   SIZE_HEADROOM = 1.1
   UPLOAD_TIMEOUT = 3600
-  # A download counts as stalled after this many seconds below 1 KiB/s; progress is printed this often
-  DOWNLOAD_STALL = 120
+  # A download counts as stalled after DOWNLOAD_STALL seconds below DOWNLOAD_MIN_SPEED bytes/s, and
+  # is resumed on a new connection (a long-lived one can slow to a crawl while fresh ones run at
+  # full speed); progress is printed every DOWNLOAD_PROGRESS seconds
+  DOWNLOAD_MIN_SPEED = 512 * 1024
+  DOWNLOAD_STALL = 60
   DOWNLOAD_PROGRESS = 60
   DOWNLOAD_ATTEMPTS = 10
   HTTP_REDIRECTS = 5
@@ -374,10 +377,10 @@ class KubeVirtGolden
     else
       Print.std "  downloading #{source['url']}#{size ? " (#{gib.call(size)})" : ''}"
     end
-    # A transfer slower than 1 KiB/s for DOWNLOAD_STALL seconds counts as stalled (curl exit 28).
+    # A stalled transfer (see DOWNLOAD_MIN_SPEED) is curl's exit 28.
     # Retried here rather than with curl's --retry, which restarts from the offset -C - found at
     # the start (byte 0 for a new download): each new curl resumes from what is on disk.
-    argv = ['curl', '-fSL', '--no-progress-meter', '--speed-limit', '1024',
+    argv = ['curl', '-fSL', '--no-progress-meter', '--speed-limit', DOWNLOAD_MIN_SPEED.to_s,
             '--speed-time', DOWNLOAD_STALL.to_s, '-C', '-', '-o', path, source['url']]
     (1..DOWNLOAD_ATTEMPTS).each do |attempt|
       curl = Thread.new { Open3.capture3(*argv) }

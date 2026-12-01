@@ -1267,10 +1267,13 @@ class PostProvisionTest
   def get_json_inputs
     json_inputs_path = "#{File.expand_path('../', self.module_path)}/secgen_functions/files/json_inputs/*"
     json_inputs_files = Dir.glob(json_inputs_path)
-    json_inputs_files.delete_if do |path|
-      end_path = path.split('/')[-1]
-      !end_path.include?(self.module_name)
-    end
+    # Files are named "<module dir>_<30 hex chars>" (module_path_end in
+    # Vagrantfile.erb). Match the whole name against this module's directory: a
+    # substring test on module_name let "postgresql" pick up
+    # "postgresql_copy_rce_..." on a system with both, and missed modules whose
+    # module_name differs from their directory (apache_kali_compatible/apache).
+    own_file = /\A#{Regexp.escape(File.basename(self.module_path))}_\h{30}\z/
+    json_inputs_files.select! { |path| File.basename(path) =~ own_file }
     if json_inputs_files.size > 0
       return JSON.parse(Base64.strict_decode64(File.read(json_inputs_files.first)))
     end

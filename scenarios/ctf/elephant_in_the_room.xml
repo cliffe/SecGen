@@ -1,0 +1,352 @@
+<?xml version="1.0"?>
+
+<scenario xmlns="http://www.github/cliffe/SecGen/scenario"
+          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+          xsi:schemaLocation="http://www.github/cliffe/SecGen/scenario">
+
+  <name>Elephant in the Room</name>
+  <author>Thomas Shaw</author>
+  <description>Two database servers sit on this network, each misconfigured in its own way. On the first, the application's login (appuser, database appdb) has a weak password and can read files straight off the server's disk. Use it to read the database service account's saved connection details, which hold the first flag and a far more powerful login, then turn that login into a shell and find the second flag among the service account's files. The second server's administrative database account has a guessable password. Get in, take the flag the service account keeps in its home directory, and dump the password hashes the database stores. One belongs to a user who uses the same password to log in to the machine. Crack it, log in for the user's flag, and the user's admin rights will take you to the last flag in /root.</description>
+
+  <type>ctf</type>
+  <type>attack-ctf</type>
+  <type>pwn-ctf</type>
+  <difficulty>medium</difficulty>
+
+  <CyBOK KA="AAA" topic="Authentication">
+    <keyword>Passwords and alternatives</keyword>
+  </CyBOK>
+  <CyBOK KA="AAA" topic="Authorisation">
+    <keyword>access control</keyword>
+    <keyword>Vulnerabilities and attacks on access control misconfigurations</keyword>
+  </CyBOK>
+  <CyBOK KA="OSV" topic="Operating System Hardening">
+    <keyword>ACCESS CONTROLS</keyword>
+    <keyword>PRIVILEGE ESCALATION</keyword>
+  </CyBOK>
+  <CyBOK KA="WAM" topic="Server-Side Vulnerabilities and Mitigations">
+    <keyword>server-side misconfiguration and vulnerable components</keyword>
+    <keyword>Vulnerable defaults</keyword>
+  </CyBOK>
+  <CyBOK KA="NS" topic="Network protocols and vulnerability">
+    <keyword>DATABASE</keyword>
+    <keyword>AUTHENTICATION</keyword>
+  </CyBOK>
+  <CyBOK KA="SOIM" topic="PENETRATION TESTING">
+    <keyword>PENETRATION TESTING - ACTIVE PENETRATION</keyword>
+  </CyBOK>
+  <CyBOK KA="AB" topic="Models">
+    <keyword>kill chains</keyword>
+  </CyBOK>
+  <CyBOK KA="MAT" topic="Malicious Activities by Malware">
+    <keyword>cyber kill chain</keyword>
+  </CyBOK>
+
+  <!-- ===================== Attacker ===================== -->
+  <system>
+    <system_name>attack_vm</system_name>
+    <base distro="Kali" name="MSF"/>
+
+    <input into_datastore="IP_addresses">
+      <!-- 0 attack_vm -->
+      <network_ip system="attack_vm"/>
+      <!-- 1 pg_archive (box 1) -->
+      <network_ip system="pg_archive"/>
+      <!-- 2 pg_legacy (box 2) -->
+      <network_ip system="pg_legacy"/>
+    </input>
+
+    <utility module_path=".*/parameterised_accounts">
+      <input into="accounts">
+        <value>{"username":"kali","password":"kali","super_user":"true","strings_to_leak":[],"leaked_filenames":[]}</value>
+      </input>
+    </utility>
+
+    <utility module_path=".*/iceweasel">
+      <input into="accounts">
+        <value>{"username":"kali","password":"kali","super_user":"true","strings_to_leak":[],"leaked_filenames":[]}</value>
+      </input>
+      <input into="autostart">
+        <value>false</value>
+      </input>
+    </utility>
+
+    <utility module_path=".*/kali_top10"/>
+    <utility module_path=".*/kali_web"/>
+    <utility module_path=".*/kali_pwtools"/>
+
+    <network type="private_network"/>
+
+    <input into_datastore="spoiler_admin_pass">
+      <generator type="strong_password_generator"/>
+    </input>
+    <build type="cleanup">
+      <input into="root_password">
+        <datastore>spoiler_admin_pass</datastore>
+      </input>
+    </build>
+  </system>
+
+  <!-- ===================== Box 1: file read, then COPY RCE =====================
+       appuser (guessable password, network) has pg_read_server_files. It reads
+       the postgres account's .pgpass: flag 1 plus the strong postgres superuser
+       password. As postgres, COPY ... FROM PROGRAM gives a shell as the postgres
+       OS user, which can list /home/postgres and read flag 2. That flag's name is
+       random: appuser can read any file postgres can, but cannot list
+       directories, so only a shell finds it. No other superuser exists here. -->
+  <system>
+    <system_name>pg_archive</system_name>
+    <base distro="Debian 12" type="desktop" name="KDE"/>
+
+    <input into_datastore="b1_pg_user">
+      <value>appuser</value>
+    </input>
+    <input into_datastore="b1_pg_password">
+      <generator type="random_sanitised_word">
+        <input into="wordlist">
+          <value>10_million_password_list_top_100</value>
+        </input>
+      </generator>
+    </input>
+    <input into_datastore="b1_pg_database">
+      <value>appdb</value>
+    </input>
+    <input into_datastore="b1_pg_auth">
+      <value>scram-sha-256</value>
+    </input>
+    <input into_datastore="b1_superuser_password">
+      <generator type="strong_password_generator"/>
+    </input>
+
+    <service module_path=".*/postgresql">
+      <input into="username">
+        <datastore>b1_pg_user</datastore>
+      </input>
+      <input into="password">
+        <datastore>b1_pg_password</datastore>
+      </input>
+      <input into="database_name">
+        <datastore>b1_pg_database</datastore>
+      </input>
+      <input into="auth_method">
+        <datastore>b1_pg_auth</datastore>
+      </input>
+      <input into="listen_addresses">
+        <value>*</value>
+      </input>
+    </service>
+
+    <!-- Step 1: read the postgres account's .pgpass (flag 1 + superuser password). -->
+    <vulnerability module_path=".*/postgres_readfile">
+      <input into="username">
+        <datastore>b1_pg_user</datastore>
+      </input>
+      <input into="password">
+        <datastore>b1_pg_password</datastore>
+      </input>
+      <input into="database_name">
+        <datastore>b1_pg_database</datastore>
+      </input>
+      <input into="auth_method">
+        <datastore>b1_pg_auth</datastore>
+      </input>
+      <input into="storage_directory">
+        <value>/var/lib/postgresql</value>
+      </input>
+      <input into="leaked_filenames">
+        <value>.pgpass</value>
+      </input>
+      <input into="strings_to_leak">
+        <encoder module_path=".*/concatenate">
+          <input into="strings_to_encode">
+            <value># nightly maintenance job</value>
+            <generator type="flag_generator"/>
+            <encoder module_path=".*/concatenate">
+              <input into="strings_to_encode">
+                <value>*</value>
+                <value>5432</value>
+                <value>*</value>
+                <value>postgres</value>
+                <datastore>b1_superuser_password</datastore>
+              </input>
+              <input into="delim">
+                <value>:</value>
+              </input>
+            </encoder>
+          </input>
+        </encoder>
+      </input>
+    </vulnerability>
+
+    <!-- Step 2: the postgres superuser, reachable over the network, strong password. -->
+    <vulnerability module_path=".*/postgresql_copy_rce">
+      <input into="username">
+        <value>postgres</value>
+      </input>
+      <input into="password">
+        <datastore>b1_superuser_password</datastore>
+      </input>
+      <input into="auth_method">
+        <value>scram-sha-256</value>
+      </input>
+    </vulnerability>
+
+    <!-- Flag 2: owned by postgres under a random name, found only from a shell. -->
+    <utility module_path=".*/leak_to_file">
+      <input into="account">
+        <value>{"username":"postgres","password":"x","super_user":"false","strings_to_leak":[],"leaked_filenames":[]}</value>
+      </input>
+      <input into="leaked_filename">
+        <generator type="random_hex"/>
+      </input>
+      <input into="base64_file">
+        <encoder module_path=".*/base64">
+          <input into="strings_to_encode">
+            <generator type="flag_generator"/>
+          </input>
+        </encoder>
+      </input>
+    </utility>
+
+    <network type="private_network"/>
+
+    <build type="cleanup">
+      <input into="root_password">
+        <datastore>spoiler_admin_pass</datastore>
+      </input>
+    </build>
+  </system>
+
+  <!-- ===================== Box 2: hash dump, crack, sudo =====================
+       The postgres superuser has a guessable md5 password and is open to the
+       network. Superuser access (or COPY RCE) reads flag 1 in /home/postgres. The
+       dump of pg_authid includes an md5 hash for a role whose name and
+       password match a Linux account; cracking it gives an SSH login (flag 2),
+       and that account is a full sudoer (root flag). The postgres OS user cannot
+       read the user's home or use sudo without the cracked password. -->
+  <system>
+    <system_name>pg_legacy</system_name>
+    <base distro="Debian 12" type="desktop" name="KDE"/>
+
+    <input into_datastore="b2_superuser_password">
+      <generator type="random_sanitised_word">
+        <input into="wordlist">
+          <value>10_million_password_list_top_100</value>
+        </input>
+      </generator>
+    </input>
+    <input into_datastore="b2_username">
+      <generator type="username_generator"/>
+    </input>
+    <!-- In John's default list (cracks offline in seconds), too long to guess
+         over SSH for a username the student has not seen. -->
+    <input into_datastore="b2_user_password">
+      <generator type="custom_list_password">
+        <input into="list_name">
+          <value>jtrpassword.lst</value>
+        </input>
+      </generator>
+    </input>
+
+    <!-- The user's database role: md5, same name and password as their Linux
+         account (the reused password the dump exposes). listen_addresses is '*'
+         because postgres_hashdump opens the server to the network anyway; the
+         username is random, so the role's own remote rule is no shortcut. -->
+    <service module_path=".*/postgresql">
+      <input into="username">
+        <datastore>b2_username</datastore>
+      </input>
+      <input into="password">
+        <datastore>b2_user_password</datastore>
+      </input>
+      <input into="database_name">
+        <value>reports</value>
+      </input>
+      <input into="auth_method">
+        <value>md5</value>
+      </input>
+      <input into="listen_addresses">
+        <value>*</value>
+      </input>
+    </service>
+
+    <!-- Step 1: postgres superuser with a guessable md5 password, open to the network. -->
+    <vulnerability module_path=".*/postgres_hashdump">
+      <input into="username">
+        <value>postgres</value>
+      </input>
+      <input into="password">
+        <datastore>b2_superuser_password</datastore>
+      </input>
+    </vulnerability>
+
+    <utility module_path=".*/leak_to_file">
+      <input into="account">
+        <value>{"username":"postgres","password":"x","super_user":"false","strings_to_leak":[],"leaked_filenames":[]}</value>
+      </input>
+      <input into="leaked_filename">
+        <value>flag.txt</value>
+      </input>
+      <input into="base64_file">
+        <encoder module_path=".*/base64">
+          <input into="strings_to_encode">
+            <generator type="flag_generator"/>
+          </input>
+        </encoder>
+      </input>
+    </utility>
+
+    <!-- Step 2: the Linux account behind the cracked hash. A sudoer. -->
+    <input into_datastore="b2_accounts">
+      <generator type="account">
+        <input into="username">
+          <datastore>b2_username</datastore>
+        </input>
+        <input into="password">
+          <datastore>b2_user_password</datastore>
+        </input>
+        <input into="super_user">
+          <value>true</value>
+        </input>
+        <input into="leaked_filenames">
+          <value>flag.txt</value>
+        </input>
+        <input into="strings_to_leak">
+          <generator type="flag_generator"/>
+        </input>
+      </generator>
+    </input>
+
+    <utility module_path=".*/parameterised_accounts">
+      <input into="accounts">
+        <datastore>b2_accounts</datastore>
+      </input>
+    </utility>
+
+    <!-- Step 3: root flag. -->
+    <utility module_path=".*/leak_to_file">
+      <input into="leaked_filename">
+        <value>flag.txt</value>
+      </input>
+      <input into="storage_directory">
+        <value>/root</value>
+      </input>
+      <input into="base64_file">
+        <encoder module_path=".*/base64">
+          <input into="strings_to_encode">
+            <generator type="flag_generator"/>
+          </input>
+        </encoder>
+      </input>
+    </utility>
+
+    <network type="private_network"/>
+
+    <build type="cleanup">
+      <input into="root_password">
+        <datastore>spoiler_admin_pass</datastore>
+      </input>
+    </build>
+  </system>
+
+</scenario>

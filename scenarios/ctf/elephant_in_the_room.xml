@@ -56,15 +56,21 @@
       <network_ip system="pg_legacy"/>
     </input>
 
+    <!-- The known kali/kali attacker login, defined once and shared by both the
+         account utility and the browser rather than hard-coded in each. -->
+    <input into_datastore="attacker_account">
+      <value>{"username":"kali","password":"kali","super_user":"true","strings_to_leak":[],"leaked_filenames":[]}</value>
+    </input>
+
     <utility module_path=".*/parameterised_accounts">
       <input into="accounts">
-        <value>{"username":"kali","password":"kali","super_user":"true","strings_to_leak":[],"leaked_filenames":[]}</value>
+        <datastore>attacker_account</datastore>
       </input>
     </utility>
 
     <utility module_path=".*/iceweasel">
       <input into="accounts">
-        <value>{"username":"kali","password":"kali","super_user":"true","strings_to_leak":[],"leaked_filenames":[]}</value>
+        <datastore>attacker_account</datastore>
       </input>
       <input into="autostart">
         <value>false</value>
@@ -102,11 +108,7 @@
       <value>appuser</value>
     </input>
     <input into_datastore="b1_pg_password">
-      <generator type="random_sanitised_word">
-        <input into="wordlist">
-          <value>10_million_password_list_top_100</value>
-        </input>
-      </generator>
+      <generator type="weak_password_generator"/>
     </input>
     <input into_datastore="b1_pg_database">
       <value>appdb</value>
@@ -229,23 +231,18 @@
     <base distro="Debian 12" type="desktop" name="KDE"/>
 
     <input into_datastore="b2_superuser_password">
-      <generator type="random_sanitised_word">
-        <input into="wordlist">
-          <value>10_million_password_list_top_100</value>
-        </input>
-      </generator>
+      <generator type="weak_password_generator"/>
     </input>
     <input into_datastore="b2_username">
       <generator type="username_generator"/>
     </input>
-    <!-- In John's default list (cracks offline in seconds), too long to guess
-         over SSH for a username the student has not seen. -->
+    <!-- A word plus two digits: cracks offline in seconds against the md5 dump,
+         but is not in a short online-guessing list, so the student cannot skip
+         the crack by brute-forcing SSH directly. The hashdump exposes the role
+         name to the student, who needs it both as the hashcat salt (-m 12) and
+         as the SSH username. -->
     <input into_datastore="b2_user_password">
-      <generator type="custom_list_password">
-        <input into="list_name">
-          <value>jtrpassword.lst</value>
-        </input>
-      </generator>
+      <generator type="medium_password_generator"/>
     </input>
 
     <!-- The user's database role: md5, same name and password as their Linux

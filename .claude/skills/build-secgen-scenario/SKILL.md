@@ -137,10 +137,19 @@ Generators you will reach for most:
 - `flag_generator` — mints a fresh random flag per call. This is how flags are
   created; it needs no inputs. (`module_path=".*base64"` plus `iterations`
   encodes the flag.)
-- `strong_password_generator` — a strong random password. Use it for spoiler
-  passwords and for credentials the challenge does **not** want cracked.
+- **Password generators — prefer these for any password.** They need no
+  wordlist wiring and name the intended crack difficulty:
+  `strong_password_generator` (uncrackable — spoiler/admin passwords and any
+  credential the challenge must *not* yield), `medium_password_generator` (a
+  word plus digits — cracks offline from a captured hash in seconds but is not
+  in a short online-guessing list, so it is the right choice for a hash meant to
+  be cracked rather than brute-forced live), and `weak_password_generator` /
+  `crackable_password_generator` (a short common password — an online-guessable
+  login). Reach for one of these to make a password, not
+  `random_sanitised_word` + a wordlist or `custom_list_password` + a list file.
 - `random_sanitised_word` (with a `wordlist` input, optional `min_length`) — a
-  human-memorable word; use for a crackable/guessable password or a username.
+  human-memorable word; use for a **username** or a themed string, not as a
+  password (use a password generator above for that).
 - Message/filename/word generators and `line_selector`/structured-content
   encoders (e.g. selecting an organisation from
   `lib/resources/structured_content/organisations/json_organisations`) produce
@@ -247,7 +256,14 @@ Notes:
   declares `<requires><module_path>utilities/unix/system/.*/accounts</module_path></requires>`.
   If you add such a module, include a `parameterised_accounts` utility or
   `build-project` fails to resolve. The attacker/Kali box also needs an account
-  (commonly the known `kali/kali` login as inline JSON).
+  (the known `kali/kali` login).
+- **Define a shared account once, in a datastore.** When more than one module
+  takes the same account — the Kali login goes to both `parameterised_accounts`
+  *and* `iceweasel`, for instance — produce it once with
+  `<input into_datastore="attacker_account">...</input>` and feed each module
+  from `<datastore>attacker_account</datastore>`, rather than repeating the
+  inline JSON. Two copies of a literal drift out of sync; one datastore stays
+  one value.
 
 ## The required cleanup root-password reset (per system)
 

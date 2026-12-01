@@ -151,11 +151,6 @@ def usage
               (snapshots and networking)
    proxmox-post-build: only performs the proxmox actions that normally follow a successful vm build
               (snapshots and networking)
-   kubevirt-build: builds the VMs of a KubeVirt project (the manifests and provisioning
-              scripts generated into the project) and runs the post-provision tests.
-              KubeVirt has no Vagrant plugin, so SecGen drives the build itself.
-   kubevirt-destroy: deletes the lab's VMs and their root disks (never the golden images)
-   kubevirt-status: prints the phase and address of each VM in the project's lab
    kubevirt-fetch-bases: fetches the golden images that are missing: those of a scenario's
               bases (with --scenario), of a project's VMs (with --project), or else of every
               base that has a KubeVirt image (skipping those prepared by hand). Builds fetch
@@ -260,12 +255,15 @@ def build_vms(scenario, project_dir, options)
     exit 1
   end
 
-  # The KubeVirt provider does not use Vagrant at all (there is no maintained KubeVirt
-  # plugin), so it drives the build itself: it applies the VM manifests generated into the
-  # project and provisions the guests over virtctl (see lib/helpers/kubevirt.rb).
+  # KubeVirt: Vagrant (the vagrant-kubevirt plugin) builds the lab, in a namespace that has to
+  # exist first, with clone access to the golden images.
   if KubeVirtFunctions.provider_kubevirt?(options)
-    kubevirt_build(options, project_dir)
-    return
+    begin
+      KubeVirtFunctions.prepare_build(options)
+    rescue KubeVirtFunctions::BuildError => e
+      Print.err e.message
+      exit 1
+    end
   end
 
   Print.info "Building project: #{project_dir}"
@@ -303,12 +301,13 @@ def build_vms(scenario, project_dir, options)
     if vagrant_output[:status] == 0
       Print.info 'VMs created.'
       successful_creation = true
-      if options[:shutdown] or OVirtFunctions::provider_ovirt?(options) or ProxmoxFunctions::provider_proxmox?(options)
+      if options[:shutdown] or options[:kubevirthalt] or OVirtFunctions::provider_ovirt?(options) or ProxmoxFunctions::provider_proxmox?(options)
         Print.info 'Shutting down VMs.'
         sleep(30)
         GemExec.exe('vagrant', project_dir, 'halt')
       end
     else
+      KubeVirtFunctions.explain_vagrant_failure(vagrant_output[:output], options) if KubeVirtFunctions.provider_kubevirt?(options)
       if retry_count > 0
         # Identify which VMs failed
         if vagrant_output[:exception].class == ProcessHelper::UnexpectedExitStatusError
@@ -478,12 +477,6 @@ end
 test_snapshot ? snapshot_failed : nil
 end
 
-# Builds, provisions and tests a KubeVirt lab from a generated project.
-#
-# KubeVirt has no Vagrant provider, so this mirrors the successful-creation path of
-# build_vms without Vagrant: the VM manifests generated into the project are applied to the
-# cluster, the guests are provisioned over virtctl (lib/helpers/kubevirt.rb), and the
-# post-provision tests run as they do for the other providers.
 # The KubeVirt commands act on an existing project: it must be a KubeVirt project, and its
 # recorded namespace (and kubeconfig) are what the command uses -- see
 # KubeVirtFunctions.apply_project_context!.
@@ -503,64 +496,6 @@ rescue KubeVirtFunctions::BuildError => e
   exit 1
 end
 
-def kubevirt_build(options, project_dir)
-  kubevirt_project!(options, project_dir, 'build')
-
-  retry_count = options.has_key?(:retries) ? options[:retries].to_i : 0
-  successful_creation = false
-
-  while retry_count >= 0 and !successful_creation
-    begin
-      KubeVirtFunctions.build(project_dir, options)
-      successful_creation = true
-    rescue StandardError => e
-      Print.err "KubeVirt build failed: #{e.message}"
-      if retry_count > 0
-        Print.err "Destroying the VMs and retrying (#{retry_count} attempt(s) left)..."
-        kubevirt_destroy_quietly(options, project_dir)
-      elsif options[:nodestroy]
-        Print.err 'Not destroying the VMs (--no-destroy-on-failure)'
-      else
-        Print.err 'Destroying the VMs and exiting SecGen.'
-        kubevirt_destroy_quietly(options, project_dir)
-      end
-    end
-    retry_count -= 1
-  end
-
-  unless successful_creation
-    Print.err 'Failed to build VMs'
-    exit 1
-  end
-
-  Print.info 'VMs created.'
-  unless post_provision_tests(project_dir, options)
-    Print.err 'Post provision tests contained failures!'
-    exit 1
-  end
-
-  if options[:shutdown] or options[:kubevirthalt]
-    Print.info 'Halting VMs.'
-    KubeVirtFunctions.halt(project_dir, options)
-  end
-end
-
-# Deletes the VMs of a KubeVirt project (with their DataVolumes and root disks; the golden
-# images live in another namespace and are never touched).
-def kubevirt_destroy(options, project_dir)
-  kubevirt_project!(options, project_dir, 'destroy')
-  KubeVirtFunctions.destroy(project_dir, options)
-end
-
-# Destroy, but report a failure instead of raising: used on kubevirt_build's failure paths,
-# where the original build error is the useful one.
-def kubevirt_destroy_quietly(options, project_dir)
-  KubeVirtFunctions.destroy(project_dir, options)
-rescue StandardError => e
-  Print.err "Failed to destroy the VMs: #{e.message}"
-end
-
-# Prints the phase and pod-network address of each VM of a KubeVirt project.
 # The golden images of a scenario's bases, a project's VMs, or every base with a KubeVirt image
 def kubevirt_fetch_bases(options, scenario, project_dir)
   bases = if project_dir
@@ -581,11 +516,6 @@ def kubevirt_fetch_bases(options, scenario, project_dir)
 rescue KubeVirtFunctions::BuildError => e
   Print.err e.message
   exit 1
-end
-
-def kubevirt_status(options, project_dir)
-  kubevirt_project!(options, project_dir, 'report on')
-  KubeVirtFunctions.status(project_dir, options)
 end
 
 # Make forensic image helper methods
@@ -707,12 +637,6 @@ end
 
 def reboot_cycle(project_dir, options)
   Print.info 'Shutting down VMs.'
-  if KubeVirtFunctions.provider_kubevirt?(options)
-    # No Vagrant to halt/up: restart the VMs through the cluster API instead, so services
-    # are tested after a clean boot, as they are on the other providers.
-    KubeVirtFunctions.restart(project_dir, options)
-    return
-  end
   sleep(30)
   GemExec.exe('vagrant', project_dir, 'halt')
   sleep 5
@@ -863,28 +787,6 @@ end
 # destroy-project: delete a built project's VMs, then the project directory.
 # The Proxmox options are only required for a Proxmox project.
 def destroy_project_command(project_dir, options)
-  # A KubeVirt project has no .vagrant: its VMs, root disks and lab networks are deleted
-  # through the cluster API (kubevirt-destroy), then the project goes unless --keep-dir.
-  if project_dir && File.exist?("#{project_dir}/kubevirt_test_context.json")
-    kubevirt_project!(options, project_dir, 'destroy')
-    begin
-      KubeVirtFunctions.destroy(project_dir, options)
-    rescue StandardError => e
-      Print.err "KubeVirt: could not delete the lab: #{e.message}"
-      Print.err "Keeping #{project_dir} for manual cleanup (re-run destroy-project or kubevirt-destroy)."
-      exit 1
-    end
-    if !options[:system].to_s.empty?
-      # Only one system's VM went, and the lab networks stay: the project is still needed to
-      # destroy the rest
-      Print.info "Keeping #{project_dir}: --system deleted only that system's VM (destroy-project " \
-                 'without --system deletes the rest of the lab and the project)'
-    elsif !options[:keepdir]
-      FileUtils.rm_rf(File.expand_path(project_dir))
-      Print.info "Removed #{project_dir}"
-    end
-    exit 0
-  end
   unless project_dir && File.directory?("#{project_dir}/.vagrant/machines")
     Print.err 'destroy-project needs --project [dir] of a built project (no .vagrant/machines found)'
     exit 1
@@ -1310,15 +1212,6 @@ when 'ovirt-post-build'
 
 when 'proxmox-post-build'
   proxmox_post_build(options, scenario, project_dir)
-
-when 'kubevirt-build'
-  kubevirt_build(options, project_dir)
-
-when 'kubevirt-destroy'
-  kubevirt_destroy(options, project_dir)
-
-when 'kubevirt-status'
-  kubevirt_status(options, project_dir)
 
 when 'kubevirt-fetch-bases'
   kubevirt_fetch_bases(options, scenario_given ? scenario : nil, project_dir)

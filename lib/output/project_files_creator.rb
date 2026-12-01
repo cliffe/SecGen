@@ -164,6 +164,17 @@ class ProjectFilesCreator
     Print.std "Creating Puppet Environent file: #{efile}"
     FileUtils.touch(efile)
 
+    # KubeVirt: the golden images must exist (or be fetched) and their sizes are read for the
+    # clones, before the Vagrantfile names them.
+    if KubeVirtFunctions.provider_kubevirt?(@options)
+      begin
+        @kubevirt_settings = KubeVirtFunctions.prepare_project(@systems, @out_dir, @options)
+      rescue KubeVirtFunctions::BuildError => e
+        Print.err e.message
+        exit 1
+      end
+    end
+
     vfile = "#{@out_dir}/Vagrantfile"
     Print.std "Creating Vagrant file: #{vfile}"
     template_based_file_write(VAGRANT_TEMPLATE_FILE, vfile)
@@ -274,20 +285,8 @@ class ProjectFilesCreator
       Print.std "Wrote test context (credentials excluded)"
     end
 
-    # For KubeVirt builds the provider drives the build itself (KubeVirt has no maintained
-    # Vagrant plugin): generate the per-system VM manifests and provisioning scripts, plus a
-    # (non-secret) test context and the transport the post-provision tests use over virtctl.
-    # Generating them needs cluster access, because a clone may not be smaller than the
-    # golden image it clones, so the golden PVC's size is read from the cluster
-    # (--kubevirt-image-size overrides that).
     if KubeVirtFunctions.provider_kubevirt?(@options)
-      @systems.each { |system| system.memory = resolve_memory(system) }
-      KubeVirtFunctions.write_project_assets(@systems, @out_dir, @options)
-    end
-
-    if KubeVirtFunctions.provider_kubevirt?(@options)
-      Print.std "KubeVirt VM(s) can be built with: ruby secgen.rb --project #{@out_dir} " \
-                "--kubevirt-namespace #{@options[:kubevirtnamespace]} kubevirt-build"
+      Print.std "KubeVirt VM(s) can be built with: ruby secgen.rb --project #{@out_dir} build-vms (or 'vagrant up' in it)"
     else
       Print.std "VM(s) can be built using 'vagrant up' in #{@out_dir}"
     end

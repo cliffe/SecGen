@@ -1,9 +1,20 @@
 # Running SecGen labs on KubeVirt
 
-KubeVirt runs SecGen's lab VMs as Kubernetes objects. There is no maintained Vagrant plugin
-for it, so this provider does not use Vagrant at all: SecGen applies one `VirtualMachine`
-per system to the cluster itself, waits for the guest, and then provisions it by pushing the
-project's puppet tree and running a generated script over `virtctl`.
+KubeVirt runs SecGen's lab VMs as Kubernetes objects. As with the other providers, Vagrant
+builds the lab: the generated Vagrantfile configures each system for the
+[vagrant-kubevirt](https://github.com/mission-deny-the-mission/vagrant-kubevirt) plugin
+(branch `feat/kubevirt-v1-networks`, a rewrite of the unmaintained upstream plugin), which
+creates one `VirtualMachine` per system (its disk a clone of the base's golden image), reaches
+the guest over `virtctl port-forward --stdio` as its SSH proxy, runs the puppet provisioners,
+and on `vagrant destroy` deletes the VM, its disk and any lab network no VM uses any more.
+
+Install the plugin into Vagrant before the first build:
+
+```bash
+git clone -b feat/kubevirt-v1-networks https://github.com/mission-deny-the-mission/vagrant-kubevirt
+cd vagrant-kubevirt && gem build vagrant-kubevirt.gemspec
+vagrant plugin install ./vagrant-kubevirt-2.0.0.pre1.gem
+```
 
 That has two consequences worth knowing before you start:
 
@@ -82,7 +93,8 @@ other providers (`<url>`: a Vagrant catalog JSON or the `.box`, with `<vagrant_b
    port-forward`), sized at the disk's virtual size + 10%
 
 This happens while the project is generated (the clone size is read from the golden image
-next), or in `kubevirt-build` for a project generated with `--kubevirt-image-size`. It needs
+next); for a project generated with `--kubevirt-image-size`, run `kubevirt-fetch-bases --project`
+before building it. It needs
 `curl`, `tar` and `qemu-img` where SecGen runs: the KubeVirt development container has them
 (`docker/secgen-dev.sh`, which keeps the cache in the host user's `~/.cache/secgen/boxes`); on
 a host, `qemu-img` is the package `qemu-img` (openSUSE, Fedora) or `qemu-utils` (Debian,
@@ -147,8 +159,8 @@ virtctl image-upload dv secgen-base-bookworm-desktop-kde \
 Two things about these images that the provider works around:
 
 - **cloud-init is inert in them.** The published bases have already consumed their cloud-init
-  instance state, so the `userData` in the VM manifest does not run. The generated
-  provisioning script sets the hostname itself (`hostnamectl` + `/etc/hosts`).
+  instance state, so no `userData` is given to the VM. Vagrant sets the hostname itself
+  (`config.vm.hostname`, over SSH).
 - **they must not hold anything worth protecting.** Lab VMs are reachable by anyone who can
   read the repository's published Vagrant insecure key (see
   `lib/resources/kubevirt/README.md`).
@@ -220,15 +232,13 @@ ruby secgen.rb -s scenarios/examples/remotely_exploitable_user_vulnerability.xml
   --project projects/kv1 --kubevirt-namespace secgen-lab build-project
 
 # build, provision and test an already generated project
-ruby secgen.rb --project projects/kv1 --kubevirt-namespace secgen-lab kubevirt-build
+ruby secgen.rb --project projects/kv1 build-vms
 
-# what is running, where it is on the pod network and on its lab networks
-ruby secgen.rb --project projects/kv1 --kubevirt-namespace secgen-lab kubevirt-status
+# what is running (plain Vagrant works in the project directory: status, ssh, halt, up, destroy)
+cd projects/kv1 && vagrant status
 
-# delete the lab VMs and their root disks, and its networks
-# (golden images are never touched)
-ruby secgen.rb --project projects/kv1 --kubevirt-namespace secgen-lab kubevirt-destroy
-# or, as for the other providers, the same and then the project directory (--keep-dir keeps it)
+# delete the lab VMs, their root disks and its networks, then the project directory
+# (--keep-dir keeps it; golden images are never touched)
 ruby secgen.rb --project projects/kv1 destroy-project
 
 # fetch the missing golden images of a scenario's bases ahead of a build (builds do it too;
@@ -236,11 +246,10 @@ ruby secgen.rb --project projects/kv1 destroy-project
 ruby secgen.rb -s scenarios/examples/remotely_exploitable_user_vulnerability.xml kubevirt-fetch-bases
 ```
 
-`run`, `build-vms` and `kubevirt-build` all end with the same post-provision tests as the
-other providers, but the guests are reached over `virtctl` instead of a network path or the
-QEMU Guest Agent, and the pre-test reboot restarts the VMs through the API. The order in a
-build is: create the lab's networks (and wait for them to be ready), create and boot the VMs,
-provision them, test them.
+`run` and `build-vms` end with the same post-provision tests as the other providers; tests run
+their commands with `vagrant ssh`, which the plugin carries over `virtctl`, so no network path
+into the lab is needed. Per machine, the plugin creates the lab's networks (and waits for them
+to be ready), creates and boots the VM, configures its lab NICs, then provisions it.
 
 `--system <name>` restricts these commands to one system of the scenario (the same option
 that limits the Vagrant commands); `--retries` retries the whole lab rather than individual
@@ -367,16 +376,13 @@ forwarding.
 
 ### Where the lab's networks live
 
-Generating a project writes two files into it:
+Each scenario VLAN is a `private_network` named `secgen-net-<vlan>` in the Vagrantfile, with the
+system's address on it. The plugin creates it before the first VM that uses it (a `Vpc`, `Subnet`
+and NetworkAttachmentDefinition for `ovn`; a bridge NetworkAttachmentDefinition for `bridge`),
+pins the address, and labels them `app.kubernetes.io/managed-by=vagrant-kubevirt`.
 
-- `kubevirt/lab-networks.yaml` - the lab's networks (`Vpc`/`Subnet`/NetworkAttachmentDefinition per
-  VLAN for `ovn`; one NetworkAttachmentDefinition per interface for `bridge`), applied before any
-  VM is created;
-- `kubevirt/lab-networks.json` - the mapping the rest of the build uses (which system gets which
-  interface, on which bridge, at which address).
-
-`kubevirt-destroy` deletes the lab's networks along with the VMs, unless `--system` limits it to
-one system - the other VMs are still running and still need their networks. A Kube-OVN `Subnet`
+`vagrant destroy` (and `destroy-project`) deletes a lab network with the last VM that uses it;
+destroying one system leaves the networks the others still need. A Kube-OVN `Subnet`
 finishes deleting once its last VM port is gone. With `bridge`, empty whereabouts pools are left
 behind in `kube-system/ippools`; they are harmless and are reused by the next lab on that subnet.
 
@@ -449,17 +455,13 @@ virtctl -n secgen-lab console vm/<vm>
 virtctl -n secgen-lab port-forward vm/<vm> 8080:80
 ```
 
-Guest logs from the build are in the output of `kubevirt-build` (the guest prints its
-hostname, DNS check and one line per puppet module; `--verbose` adds the command lines).
+Guest logs from the build are in the output of `build-vms` (Vagrant's puppet provisioner
+output; `--verbose` streams it).
 Anything the modules left behind is on the VM's root disk, which is a full clone of the golden
 image.
 
-A VM that was halted (`--kubevirt-halt`) has no `VirtualMachineInstance`: `kubevirt-status`
-reports it as not running. To bring a lab back up:
-
-```bash
-kubectl patch vm <vm> -n secgen-lab --type merge -p '{"spec":{"runStrategy":"Always"}}'
-```
+A VM that was halted (`--kubevirt-halt`) has no `VirtualMachineInstance`: `vagrant status`
+reports it as stopped, and `vagrant up` brings it back.
 
 Rebuilding a project that already exists in the same directory moves the previous build aside
 (`MOVED_<timestamp>/`) rather than overwriting it.

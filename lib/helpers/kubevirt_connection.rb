@@ -7,22 +7,12 @@ require 'tmpdir'
 
 require_relative 'print'
 
-# Transport layer for the KubeVirt provider.
+# kubectl/virtctl plumbing for the parts of the KubeVirt provider Vagrant does not cover: the
+# lab namespace and the golden images (lib/helpers/kubevirt_golden.rb). The lab VMs themselves
+# are the vagrant-kubevirt plugin's.
 #
-# KubeVirt has no maintained Vagrant plugin, so - unlike the Proxmox provider, where
-# Vagrant performs the build and SecGen only makes API calls afterwards - this provider
-# drives the build itself: each lab VM is a VirtualMachine object applied to the cluster
-# with kubectl, and the guest is reached through virtctl (ssh / scp / port-forward) over
-# the API server. Three consequences worth knowing:
-#
-#   * SecGen needs no network path into the lab network; it needs cluster API access.
-#   * Credentials never enter the project directory. kubectl and virtctl use the ambient
-#     KUBECONFIG (or default context) unless --kubevirt-kubeconfig is given, and only
-#     that path is recorded in the project.
-#   * No new gems: shelling out to the two CLIs avoids a Ruby Kubernetes client.
-#
-# Everything the provider needs from the cluster goes through this class, so a future
-# API-based implementation can replace it without touching the provider logic.
+# Credentials never enter the project directory: kubectl and virtctl use the ambient
+# KUBECONFIG unless --kubevirt-kubeconfig is given, and only that path is recorded.
 class KubeVirt
   class TransportError < StandardError; end
 
@@ -126,12 +116,6 @@ class KubeVirt
     run_cli(kubectl_cmd, kubectl_args(args, namespaced), options)
   end
 
-  def virtctl(args, options = {})
-    ns = namespace.to_s
-    full_args = ns.empty? ? args : ['--namespace', ns] + args
-    run_cli(virtctl_cmd, full_args, options)
-  end
-
   # Run a CLI, returning stdout. Raises TransportError on non-zero exit or timeout.
   # Reads stdout and stderr on separate threads: reading them in sequence deadlocks when
   # a child fills the pipe buffer of the stream we are not currently draining.
@@ -186,42 +170,6 @@ class KubeVirt
     kubectl(['apply', '-f', '-'], true, options.merge(stdin_data: manifest_yaml))
   end
 
-  def delete(kind, name, options = {})
-    kubectl(['delete', kind, name, '--ignore-not-found'], true, options)
-  end
-
-  def exists?(kind, name)
-    kubectl(['get', kind, name, '-o', 'jsonpath={.metadata.name}'], true, timeout: 60).strip == name
-  rescue TransportError
-    false
-  end
-
-  def jsonpath(kind, name, path, default = '')
-    out = kubectl(['get', kind, name, '-o', "jsonpath=#{path}"], true, timeout: 60).strip
-    out.empty? ? default : out
-  rescue TransportError
-    default
-  end
-
-  # Cluster-scoped objects (Kube-OVN Vpc/Subnet): same as jsonpath/delete, without -n.
-  def cluster_jsonpath(kind, name, path, default = '')
-    out = kubectl(['get', kind, name, '-o', "jsonpath=#{path}", '--ignore-not-found'], false, timeout: 60).strip
-    out.empty? ? default : out
-  rescue TransportError
-    default
-  end
-
-  def delete_cluster(kind, name, options = {})
-    kubectl(['delete', kind, name, '--ignore-not-found', '--wait=false'], false, options)
-  end
-
-  # Does the API server serve this API group? (Discovery: readable by any authenticated client.)
-  # Raises TransportError when the cluster cannot be asked: "not served" and "could not tell"
-  # are different answers, and the caller decides what an unknown means.
-  def api_group_served?(group)
-    kubectl(['api-versions'], false, timeout: 60).lines.any? { |line| line.start_with?("#{group}/") }
-  end
-
   def namespace_exists?
     !kubectl(['get', 'namespace', namespace, '-o', 'jsonpath={.metadata.name}'], false,
              timeout: 60).strip.empty?
@@ -236,30 +184,6 @@ class KubeVirt
     true
   end
 
-  # ---------------------------------------------------------------- VM lifecycle
-
-  def vmi_phase(vm_name)
-    jsonpath('vmi', vm_name, '{.status.phase}')
-  end
-
-  def vmi_ready?(vm_name)
-    vmi_phase(vm_name) == 'Running'
-  end
-
-  # The guest's address on the pod network. It is NOT reachable from outside the cluster, and
-  # nothing should depend on it (a pod restart moves it): it identifies the guest for the
-  # API-mediated paths (virtctl) and for logging/reporting. A guest's lab-network addresses are
-  # the stable ones, and come from the Multus interfaces (see vmi_interfaces).
-  def vmi_ip(vm_name)
-    jsonpath('vmi', vm_name, '{.status.interfaces[0].ipAddress}')
-  end
-
-  def wait_for_vmi_ready(vm_name, timeout: 600, interval: 5)
-    wait_until("VM #{vm_name} to be Running", timeout: timeout, interval: interval) do
-      vmi_ready?(vm_name)
-    end
-  end
-
   def wait_until(description, timeout: 300, interval: 5)
     deadline = Time.now + timeout
     loop do
@@ -270,90 +194,7 @@ class KubeVirt
     end
   end
 
-  # ---------------------------------------------------------------- cluster facts
-
-  # The cluster's nodes and their internal addresses, in name order (so a choice made from
-  # this list is the same on every run).
-  def nodes
-    data = read_json(kubectl(['get', 'nodes', '-o', 'json'], false, timeout: 60), 'the cluster nodes')
-    data.fetch('items', []).map do |node|
-      addresses = node.dig('status', 'addresses') || []
-      internal = addresses.find { |address| address['type'] == 'InternalIP' } || {}
-      { 'name' => node.dig('metadata', 'name').to_s, 'ip' => internal['address'].to_s }
-    end.reject { |node| node['name'].empty? || node['ip'].empty? }.sort_by { |node| node['name'] }
-  end
-
-  # Each node's pod CIDR (the ranges the lab's own networks must not fall inside).
-  def node_pod_cidrs
-    data = read_json(kubectl(['get', 'nodes', '-o', 'json'], false, timeout: 60), 'the cluster nodes')
-    data.fetch('items', []).flat_map do |node|
-      [node.dig('spec', 'podCIDR'), *(node.dig('spec', 'podCIDRs') || [])].compact.map(&:to_s)
-    end.reject(&:empty?).uniq
-  end
-
-  # The cluster IPs currently handed out by the Service network.
-  def service_cluster_ips
-    data = read_json(kubectl(['get', 'services', '-A', '-o', 'json'], false, timeout: 60),
-                     'the cluster services')
-    data.fetch('items', []).flat_map do |service|
-      [service.dig('spec', 'clusterIP'), *(service.dig('spec', 'clusterIPs') || [])]
-    end.compact.map(&:to_s).reject { |address| address.empty? || address == 'None' }.uniq
-  end
-
-  # The guest's interfaces as the cluster sees them: name ('default', 'net1', ...) and address.
-  def vmi_interfaces(vm_name)
-    data = read_json(kubectl(['get', 'vmi', vm_name, '-o', 'json'], true, timeout: 60),
-                     "#{vm_name}'s interfaces")
-    (data.dig('status', 'interfaces') || []).map do |interface|
-      { 'name' => interface['name'].to_s, 'ip' => interface['ipAddress'].to_s }
-    end
-  end
-
-  def read_json(output, description)
-    JSON.parse(output.to_s)
-  rescue JSON::ParserError => e
-    raise TransportError, "cannot read #{description} from the cluster: #{e.message}"
-  end
-
-  # Delete a VM and the storage it owns. The golden images live in another namespace and
-  # are never touched by this.
-  def destroy_vm(vm_name, options = {})
-    delete('vm', vm_name, options)
-    delete('dv', "#{vm_name}-root", options)
-    delete('pvc', "#{vm_name}-root", options)
-    delete('secret', "#{vm_name}-cloudinit", options)
-  end
-
-  # ---------------------------------------------------------------- guest access
-
-  def ssh_common_args(user, insecure_host_key: true)
-    args = ['--username', user]
-    args += ['--identity-file', ssh_key] unless ssh_key.to_s.empty?
-    if insecure_host_key
-      # LogLevel=ERROR drops "Permanently added ... to the list of known hosts", which with a
-      # throwaway known_hosts file would otherwise be on stderr of every command.
-      args += ['--local-ssh-opts=-o StrictHostKeyChecking=no',
-               '--local-ssh-opts=-o UserKnownHostsFile=/dev/null',
-               '--local-ssh-opts=-o LogLevel=ERROR']
-    end
-    args
-  end
-
-  # Run a command in the guest over the API server.
-  def ssh(vm_name, command, user: 'vagrant', timeout: DEFAULT_TIMEOUT)
-    virtctl(['ssh'] + ssh_common_args(user) + ['-c', command, "vm/#{vm_name}"], timeout: timeout)
-  end
-
-  # Copy a file or directory (source is a local path) into the guest.
-  def scp(local_path, vm_name, remote_path = '.', user: 'vagrant', recursive: false,
-          timeout: DEFAULT_TIMEOUT)
-    args = ['scp']
-    args << '--recursive' if recursive
-    args += ssh_common_args(user)
-    args << local_path.to_s
-    args << "#{user}@vm/#{vm_name}:#{remote_path}"
-    virtctl(args, timeout: timeout)
-  end
+  # ---------------------------------------------------------------- port-forwards
 
   def free_port
     server = TCPServer.new('127.0.0.1', 0)
@@ -368,28 +209,6 @@ class KubeVirt
     true
   rescue StandardError
     false
-  end
-
-  # Yield a local port tunnelled to a port on the guest, then tear the tunnel down.
-  #
-  # This is how the post-provision tests reach a service in a lab VM without any network
-  # path into the lab: TCP from the SecGen host to 127.0.0.1, carried over the API server.
-  # Anything inside the block that talks to 127.0.0.1:<yielded port> reaches the guest.
-  def with_port_forward(vm_name, guest_port, wait: 30)
-    local_port = free_port
-    # virtctl_cmd is the binary; `virtctl` is the method that runs it to completion, which a
-    # long-lived tunnel cannot use.
-    ns = namespace.to_s
-    ns_args = ns.empty? ? [] : ['--namespace', ns]
-    pid = Process.spawn(cli_env, virtctl_cmd.to_s, *ns_args, 'port-forward', "vm/#{vm_name}",
-                        "#{local_port}:#{guest_port}", out: File::NULL, err: File::NULL)
-    begin
-      wait_until("port-forward to #{vm_name}:#{guest_port} to come up",
-                 timeout: wait, interval: 1) { tcp_open?('127.0.0.1', local_port, 1) }
-      yield local_port
-    ensure
-      terminate(pid)
-    end
   end
 
   # A kubectl port-forward to a Service (e.g. CDI's upload proxy) for the duration of the

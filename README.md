@@ -229,10 +229,6 @@ SecGen accepts arguments to change the way that it behaves, the currently implem
               (snapshots and networking)
       proxmox-post-build: only performs the proxmox actions that normally follow a successful vm build
               (snapshots and networking)
-      kubevirt-build: builds the VMs of a generated KubeVirt project (applies the generated
-              manifests and provisions the guests over virtctl), then runs the post-provision tests
-      kubevirt-destroy: deletes a KubeVirt lab's VMs and their root disks (golden images untouched)
-      kubevirt-status: prints the phase and address of each VM of a KubeVirt project
       create-forensic-image: Builds forensic images from a previously generated project
               (can be used in combination with --project [dir])
       list-scenarios: Lists all scenarios that can be used with the --scenario option
@@ -246,11 +242,10 @@ If SecGen experiences errors installing packages, the template VMs (base boxes) 
 
 For Proxmox, use this Vagrant plugin: https://github.com/cliffe/vagrant-proxmox/, and make this fix to Vagrant: https://github.com/hashicorp/vagrant/pull/12463/files.
 
-For KubeVirt, there is no Vagrant plugin: SecGen drives the build itself, applying a
-`VirtualMachine` per system (cloning a golden base image) and provisioning the guests over
-`virtctl`. See [README-KubeVirt.md](README-KubeVirt.md) for preparing the golden images, the
-cluster RBAC that cross-namespace clones need, the CLI options, and the phase 1 networking
-limitation (pod/masquerade only).
+For KubeVirt, use this Vagrant plugin: https://github.com/mission-deny-the-mission/vagrant-kubevirt
+(branch `feat/kubevirt-v1-networks`). See [README-KubeVirt.md](README-KubeVirt.md) for installing
+it, preparing the golden images, the cluster RBAC that cross-namespace clones need, the CLI
+options, and lab networking.
 
 You will typically need to create a Debian Buster base VM, broadly following these instructions: https://github.com/cliffe/SecGen/blob/master/README-Creating-Bases.md
 

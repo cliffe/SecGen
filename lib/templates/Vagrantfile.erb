@@ -21,9 +21,7 @@
   elsif @options.has_key?(:esxiuser) && @options.has_key?(:esxipass)
     provider = "esxi"
   elsif !@options[:kubevirtnamespace].to_s.empty?
-    # KubeVirt: SecGen drives the build itself (no Vagrant plugin exists for it), so this
-    # Vagrantfile is not used for the build -- see README-KubeVirt.md. The provider is
-    # named here so the generated file does not claim to be a VirtualBox project.
+    # KubeVirt: built by the vagrant-kubevirt plugin (README-KubeVirt.md)
     provider = "kubevirt"
   end
 -%>
@@ -31,11 +29,9 @@
 VAGRANTFILE_API_VERSION = "2"
 <% if provider == "kubevirt" -%>
 
-# This project was generated for the KubeVirt provider. SecGen applies the VirtualMachine
-# manifests in the project's kubevirt/ directory to the cluster itself and provisions the
-# guests over virtctl; run 'ruby secgen.rb --project <dir> --kubevirt-namespace <ns>
-# kubevirt-build' rather than vagrant. This file (and the puppet tree it points at) is kept
-# because the project layout is shared with the other providers.
+# KubeVirt: needs the vagrant-kubevirt plugin (SecGen's fork, see README-KubeVirt.md), and
+# kubectl and virtctl on PATH. The guests are reached over the cluster API (virtctl), so no
+# network path into the lab is needed.
 <% end -%>
 <% if provider == "proxmox" -%>
 
@@ -165,6 +161,45 @@ end
     # Disable default synced folder (SMB requires TTY on macOS; not needed for Proxmox)
     <%= system.name %>.vm.synced_folder '.', '/vagrant', disabled: true
     # Proxmox provider end
+<%
+    when "kubevirt"
+      kv = @kubevirt_settings[system.name]
+%>
+    # KubeVirt provider begin
+    <%= system.name %>.vm.provider :kubevirt do |kv|
+      kv.namespace = '<%= @options[:kubevirtnamespace] %>'
+<%   unless @options[:kubevirtkubeconfig].to_s.empty? -%>
+      kv.kubeconfig = '<%= @options[:kubevirtkubeconfig] %>'
+<%   end -%>
+      kv.vm_name = '<%= kv['vm_name'] %>'
+      kv.cpus = <%= KubeVirtFunctions.cpus(@options) %>
+      kv.memory = <%= system.memory %>
+      # the root disk: a clone of the base's golden image
+      kv.clone_pvc = '<%= kv['golden_image'] %>'
+      kv.clone_namespace = '<%= KubeVirtFunctions.golden_namespace(@options) %>'
+      kv.disk_size = '<%= kv['disk_size'] %>'
+<%   if KubeVirtFunctions.storage_class(@options) -%>
+      kv.storage_class = '<%= KubeVirtFunctions.storage_class(@options) %>'
+<%   end -%>
+      # a masquerade guest reaches neither the cluster DNS nor the node's resolver
+      kv.dns_policy = 'None'
+      kv.dns_nameservers = <%= KubeVirtFunctions.dns_nameservers(@options).inspect %>
+      kv.placement = '<%= KubeVirtFunctions.placement(@options) %>'
+      kv.group = '<%= @options[:kubevirtnamespace] %>'
+      kv.network_backend = '<%= KubeVirtFunctions.lab_network_backend(@options) %>'
+      # for the cluster's NetworkPolicy: phase goes from provisioning to ready once provisioned
+      kv.labels = { 'app.kubernetes.io/part-of' => 'secgen', 'secgen.io/role' => 'lab-vm' }
+      kv.pod_labels = { 'app.kubernetes.io/part-of' => 'secgen', '<%= KubeVirtFunctions::LAB_VM_LABEL %>' => 'true',
+                        '<%= KubeVirtFunctions::LAB_ID_LABEL %>' => '<%= @options[:kubevirtnamespace] %>',
+                        '<%= KubeVirtFunctions::LAB_PHASE_LABEL %>' => '<%= KubeVirtFunctions::LAB_PHASE_PROVISIONING %>' }
+      kv.ready_labels = { '<%= KubeVirtFunctions::LAB_PHASE_LABEL %>' => '<%= KubeVirtFunctions::LAB_PHASE_READY %>' }
+    end
+    # the bases trust Vagrant's published insecure key
+    <%= system.name %>.ssh.username = 'vagrant'
+    <%= system.name %>.ssh.insert_key = false
+    # secgen_functions::mirror_url reads this fact (KVM guests would otherwise get Hacktivity's mirror)
+    <%= system.name %>.vm.provision 'shell', name: 'secgen_package_mirror', inline: "mkdir -p /etc/facter/facts.d && echo 'secgen_package_mirror=<%= KubeVirtFunctions.package_mirror(@options) %>' > /etc/facter/facts.d/secgen_package_mirror.txt"
+    # KubeVirt provider end
 <%
     when "esxi"
 %>
@@ -395,6 +430,11 @@ end
     # ip_address_for_<%= system.name %>=<%= lookup_network_ip(selected_module) %>
 
 <%         end -%>
+<%       elsif provider == "kubevirt" -%>
+<%         if selected_module.attributes['type'].first == 'private_network' -%>
+    <%= system.name %>.vm.network :private_network, ip: "<%= lookup_network_ip(selected_module) %>", netmask: "<%= selected_module.received_inputs['subnet_mask']&.first || '255.255.255.0' %>", kubevirt__network_name: "<%= KubeVirtFunctions.network_name(lookup_network_vlan(selected_module)) %>"
+<%         end -%>
+# ip_address_for_<%= system.name %>=<%= lookup_network_ip(selected_module)%>
 <%       else # not windows or not ovirt -%>
     <%= system.name %>.vm.network :<%= selected_module.attributes['type'].first %>, ip: "<%= lookup_network_ip(selected_module)%>"
 <%       # Below string is used within testing, do not delete. -%>

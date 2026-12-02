@@ -352,7 +352,14 @@ class PostProvisionTest
     args = "c=$(echo #{Base64.strict_encode64(args.to_s)} | base64 -d) && exec sudo -n bash -lc \"$c\"" if kubevirt?
     # argv form: no local shell, so quotes in args reach the guest intact.
     vagrant = File.executable?('/usr/bin/vagrant') ? '/usr/bin/vagrant' : 'vagrant'
-    vagrant_ssh = -> { Open3.capture3(vagrant, 'ssh', get_system_name, '-c', args, chdir: get_project_path) }
+    # KubeVirt: plain ssh with the machine's `vagrant ssh-config` (the virtctl proxy), not
+    # `vagrant ssh`: that takes Vagrant's per-machine lock, so checks run in parallel on one
+    # system fail with "Vagrant can't use the requested machine because it is locked".
+    vagrant_ssh = if kubevirt? && (ssh_config = kubevirt_ssh_config(vagrant))
+                    -> { Open3.capture3('ssh', '-F', ssh_config, get_system_name, args, chdir: get_project_path) }
+                  else
+                    -> { Open3.capture3(vagrant, 'ssh', get_system_name, '-c', args, chdir: get_project_path) }
+                  end
     # tests run under `bundle exec`; Vagrant (with its own embedded Ruby) must not inherit that
     # environment, or it tries to load SecGen's bundle and fails before connecting
     stdout, stderr, status = if defined?(Bundler) && Bundler.respond_to?(:with_unbundled_env)
@@ -1362,6 +1369,28 @@ class PostProvisionTest
   # network probes run inside the guest, as on Proxmox.
   def kubevirt?
     !kubevirt_context.nil?
+  end
+
+  # The machine's `vagrant ssh-config` (host alias = system name, ProxyCommand = virtctl),
+  # written once per project and system under .vagrant/ and shared by every test process, or
+  # nil if Vagrant would not give one (then run_vagrant_ssh falls back to `vagrant ssh`).
+  # `vagrant ssh-config` does not take the machine lock, so parallel tests can call it.
+  def kubevirt_ssh_config(vagrant)
+    return @kubevirt_ssh_config if defined?(@kubevirt_ssh_config)
+    path = "#{get_project_path}/.vagrant/machines/#{get_system_name}/kubevirt/secgen_ssh_config"
+    id = File.join(File.dirname(path), 'id')
+    # Rewritten when the machine was re-created since (a new id file), so a reused project
+    # never connects with an old machine's settings
+    unless File.size?(path) && (!File.exist?(id) || File.mtime(path) >= File.mtime(id))
+      run = -> { Open3.capture3(vagrant, 'ssh-config', get_system_name, chdir: get_project_path) }
+      out, _err, status = defined?(Bundler) && Bundler.respond_to?(:with_unbundled_env) ? Bundler.with_unbundled_env(&run) : run.call
+      return @kubevirt_ssh_config = nil unless status.success? && out.include?("Host #{get_system_name}")
+      FileUtils.mkdir_p(File.dirname(path))
+      tmp = "#{path}.#{Process.pid}"
+      File.write(tmp, out)
+      File.rename(tmp, path)
+    end
+    @kubevirt_ssh_config = path
   end
 
   private

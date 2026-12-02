@@ -169,7 +169,14 @@ pick_resolv_conf() {
     # The upstreams behind a local stub or Tailscale: systemd-resolved's, then NetworkManager's
     local f
     for f in /run/systemd/resolve/resolv.conf /run/NetworkManager/no-stub-resolv.conf /run/NetworkManager/resolv.conf; do
-      if [[ -r $f && -n $(usable_ns "$f") && -z $(unusable_ns "$f") ]]; then RESOLV_CONF=$f; break; fi
+      [[ -r $f && -n $(usable_ns "$f") ]] || continue
+      if [[ -z $(unusable_ns "$f") ]]; then RESOLV_CONF=$f; break; fi
+      # Usable IPv4 upstreams beside ones pods cannot use (an IPv6 server on an IPv4-only
+      # cluster): keep only the usable ones, in RKE2's own copy
+      RESOLV_CONF=/etc/rancher/rke2/resolv.conf
+      mkdir -p /etc/rancher/rke2
+      usable_ns "$f" | sed 's/^/nameserver /' >"$RESOLV_CONF"
+      break
     done
     [[ -n $RESOLV_CONF ]] || die "pods cannot use /etc/resolv.conf's nameservers ($(unusable_ns /etc/resolv.conf | paste -sd' ')) and no alternative was found: pass --dns"
   else

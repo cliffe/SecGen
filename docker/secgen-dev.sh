@@ -1,5 +1,6 @@
 #!/bin/bash
-# Run the SecGen KubeVirt development container (docker/Dockerfile.dev). By default it is a
+# Run the SecGen KubeVirt development container (docker/Dockerfile.dev: Ruby, kubectl, virtctl,
+# and Vagrant with the vagrant-kubevirt plugin, which builds the labs). By default it is a
 # pod in the Kubernetes cluster on this machine, so the machine needs nothing but kubectl:
 # the image is built in the cluster too. --docker runs it with Docker/Podman instead.
 # Either way the checkout is mounted at /secgen and commands run as you, so projects/ and

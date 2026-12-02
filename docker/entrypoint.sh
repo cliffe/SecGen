@@ -3,7 +3,8 @@
 # written into the mounted SecGen checkout (projects/ etc.) belong to the host user.
 set -e
 
-# The VirtualBox image only (docker/Dockerfile); the KubeVirt one (Dockerfile.dev) has none
+# The VirtualBox image only (docker/Dockerfile); the KubeVirt one (Dockerfile.dev) has
+# Vagrant but no VirtualBox
 if command -v VBoxManage >/dev/null && [ ! -e /dev/vboxdrv ]; then
   echo "WARNING: /dev/vboxdrv not found. Install VirtualBox on the host (same version as this" >&2
   echo "image: $(VBoxManage --version 2>/dev/null)) and run the container with --privileged." >&2

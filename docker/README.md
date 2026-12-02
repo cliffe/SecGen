@@ -79,8 +79,10 @@ install on 20.04 still works (see the comment at the top of the Gemfile).
 ## The KubeVirt development container
 
 `docker/Dockerfile.dev` is a second image, for the [KubeVirt provider](../README-KubeVirt.md):
-Ruby and the gems, `kubectl`, `virtctl`, `ssh` and `qemu-img`, but no VirtualBox or Vagrant.
-KubeVirt labs are driven through the cluster's API, so it needs no kernel drivers, and runs as
+Ruby and the gems, `kubectl`, `virtctl`, `ssh`, `qemu-img`, and Vagrant with the
+[vagrant-kubevirt](https://github.com/mission-deny-the-mission/vagrant-kubevirt) plugin already
+installed, but no VirtualBox. Vagrant builds KubeVirt labs through the cluster's API, so the
+container needs no kernel drivers, and runs as
 a pod in the cluster (the default, needing nothing on the machine but `kubectl`) or under Docker
 or Podman (`--docker`). `docker/secgen-dev.sh` runs it either way, with the checkout mounted at
 `/secgen` and commands run as you:
@@ -110,4 +112,10 @@ docker/secgen-dev.sh --docker shell         # the same commands, in a local cont
 - **`--docker`:** uses the host's network and its `~/.kube` (`config` and `rke2.yaml`), so a
   cluster on `127.0.0.1:6443` is reachable as from the host.
 - The image is tagged by a hash of its inputs (`Dockerfile.dev`, `entrypoint.sh`, the
-  Gemfile), so it is rebuilt only when they change.
+  Gemfile), so it is rebuilt only when they change. The plugin is pinned to a commit
+  (`VAGRANT_KUBEVIRT_REF` in `Dockerfile.dev`): move it there to pick up plugin changes.
+- In the container, `vagrant` works in a project directory as usual (`vagrant status`,
+  `vagrant ssh <system>`); the plugin is a system plugin, so `vagrant plugin list` shows it for
+  any user.
+- The image is amd64 only: HashiCorp publish no arm64 Vagrant package, and an arm64 build
+  stops with that message.

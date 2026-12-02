@@ -1,7 +1,8 @@
 # SecGen development container for the KubeVirt provider, the counterpart of the
-# VirtualBox image in docker/Dockerfile. It has no VirtualBox or Vagrant: KubeVirt labs are
-# driven entirely with kubectl and virtctl against a cluster's API, so the container needs
-# no privileges or kernel drivers, and runs the same under Docker or as a Kubernetes pod.
+# VirtualBox image in docker/Dockerfile. It has Vagrant with the vagrant-kubevirt plugin
+# (which builds the labs through kubectl and virtctl against a cluster's API) but no
+# VirtualBox, so the container needs no privileges or kernel drivers, and runs the same under
+# Docker or as a Kubernetes pod.
 # docker/secgen-dev.sh builds and runs it either way; see docker/README.md.
 #
 #   docker build -f docker/Dockerfile.dev -t secgen-dev .
@@ -12,13 +13,20 @@ FROM ubuntu:${UBUNTU_VERSION}
 # Keep these in step with scripts/kubevirt-rke2-setup (RKE2_VERSION, KUBEVIRT_VERSION)
 ARG KUBECTL_VERSION=v1.37.2
 ARG KUBEVIRT_VERSION=v1.10.0
+# Vagrant version from HashiCorp's apt repo ("latest" for the newest)
+ARG VAGRANT_VERSION=latest
+# The vagrant-kubevirt plugin: a commit (or branch/tag) of this repo, pinned so the image is
+# rebuilt (docker/secgen-dev.sh tags it by a hash of this file) when it moves
+ARG VAGRANT_KUBEVIRT_REPO=https://github.com/mission-deny-the-mission/vagrant-kubevirt
+ARG VAGRANT_KUBEVIRT_REF=2d550ce4cb0e1ee024244c56f1cd2b1c79f36acd
 # Set by BuildKit (amd64, arm64); falls back to the build machine's architecture
 ARG TARGETARCH
 
 ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8
 
-# The native install's packages (README.md), minus VirtualBox/Vagrant, plus what the
-# KubeVirt provider shells out to (ssh, tar) and qemu-img for preparing golden images
+# The native install's packages (README.md), minus VirtualBox, plus what the KubeVirt
+# provider shells out to (ssh, tar, rsync for Vagrant's synced folder) and qemu-img for
+# preparing golden images
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates curl wget gpg sudo git openssh-client rsync tar procps iproute2 less \
       ruby-full ruby-dev build-essential patch pkg-config zlib1g-dev liblzma-dev \
@@ -37,6 +45,36 @@ RUN arch=${TARGETARCH:-$(dpkg --print-architecture)} && cd /tmp \
  && install -m 755 kubectl virtctl /usr/local/bin/ \
  && rm kubectl virtctl
 
+# Vagrant (HashiCorp's apt repo; amd64 only - HashiCorp publish no arm64 package) and the
+# vagrant-kubevirt provider plugin. The plugin is installed into Vagrant's embedded gems and
+# registered in its system plugins.json, as the plugins Vagrant's installer bundles are, so it
+# is there for every user and VAGRANT_HOME (the container runs as the host user) without a
+# `vagrant plugin install` in each. It has no runtime gems, so nothing else is fetched.
+RUN arch=${TARGETARCH:-$(dpkg --print-architecture)} \
+ && if [ "$arch" != amd64 ]; then echo "Vagrant has no $arch package (HashiCorp publish amd64 only)" >&2; exit 1; fi \
+ && . /etc/os-release \
+ && curl -fsSL https://apt.releases.hashicorp.com/gpg | gpg --dearmor -o /usr/share/keyrings/hashicorp-archive-keyring.gpg \
+ && echo "deb [signed-by=/usr/share/keyrings/hashicorp-archive-keyring.gpg] https://apt.releases.hashicorp.com $VERSION_CODENAME main" > /etc/apt/sources.list.d/hashicorp.list \
+ && apt-get update \
+ && if [ "$VAGRANT_VERSION" = latest ]; then apt-get install -y --no-install-recommends vagrant; \
+    else apt-get install -y --no-install-recommends "vagrant=${VAGRANT_VERSION}*"; fi \
+ && rm -rf /var/lib/apt/lists/* \
+ && embedded=/opt/vagrant/embedded \
+ && export PATH="$embedded/bin:$PATH" LD_LIBRARY_PATH="$embedded/lib" \
+ && mkdir /tmp/vagrant-kubevirt && cd /tmp/vagrant-kubevirt \
+ && curl -fsSL "$VAGRANT_KUBEVIRT_REPO/archive/$VAGRANT_KUBEVIRT_REF.tar.gz" | tar xz --strip-components=1 \
+ && gem build -q vagrant-kubevirt.gemspec \
+ && gem install --local --no-document --install-dir "$embedded/gems" ./vagrant-kubevirt-*.gem \
+ && vagrant_version=$(dpkg-query -W -f '${Version}' vagrant | cut -d- -f1) \
+ && ruby -rjson -e 'spec = Gem::Specification.load(Dir[ARGV[0] + "/gems/specifications/vagrant-kubevirt-*.gemspec"].first); \
+      v = spec.version.to_s; \
+      File.write(ARGV[0] + "/plugins.json", JSON.generate("version" => "1", "installed" => { spec.name => { \
+        "ruby_version" => RUBY_VERSION, "vagrant_version" => ARGV[1], "gem_version" => v, "require" => "", \
+        "sources" => [], "installed_gem_version" => v, "env_local" => false } }))' "$embedded" "$vagrant_version" \
+ && cd / && rm -rf /tmp/vagrant-kubevirt \
+ && HOME=/tmp/vagrant-check VAGRANT_HOME=/tmp/vagrant-check vagrant plugin list | grep -q '^vagrant-kubevirt ' \
+ && rm -rf /tmp/vagrant-check
+
 # Gems are installed system-wide from SecGen's Gemfile.lock, as in the native install
 COPY Gemfile Gemfile.lock /tmp/secgen-gems/
 RUN cd /tmp/secgen-gems && gem install --no-document bundler -v '~> 2.4' \
@@ -45,8 +83,8 @@ RUN cd /tmp/secgen-gems && gem install --no-document bundler -v '~> 2.4' \
  && rm -rf /tmp/secgen-gems
 
 # Same entrypoint as the VirtualBox image: commands run as the host user (HOST_UID/HOST_GID),
-# so files written into the mounted checkout belong to them. ssh (virtctl ssh) needs that
-# user to exist in /etc/passwd, which is why the container starts as root and drops to it.
+# so files written into the mounted checkout belong to them. ssh (vagrant ssh, over virtctl)
+# needs that user to exist in /etc/passwd, which is why the container starts as root and drops to it.
 COPY docker/entrypoint.sh /usr/local/bin/secgen-entrypoint
 WORKDIR /secgen
 ENTRYPOINT ["/usr/local/bin/secgen-entrypoint"]

@@ -763,7 +763,8 @@ STEP=''
 
 cat <<EOF
 
-Cluster ready. To build a lab:
+Cluster ready. To build a lab (on this machine that needs Vagrant and the vagrant-kubevirt
+plugin - see README-KubeVirt.md; the development container has both):
   export KUBECONFIG=$KUBECONFIG_OUT
   ruby secgen.rb -s scenarios/examples/network_examples/networks_default.xml \\
     --kubevirt-namespace secgen-lab --kubevirt-create-namespace run

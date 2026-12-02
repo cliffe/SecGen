@@ -96,14 +96,16 @@ build labs but not run the cluster, a namespace-scoped account is enough:
 - in the lab namespace: full access to VMs/VMIs (`kubevirt.io`), DataVolumes (`cdi.kubevirt.io`),
   PVCs and NetworkAttachmentDefinitions; the `subresources.kubevirt.io` subresources (`virtctl`
   start/stop/restart, ssh/scp/port-forward, console); `get`/`list`/`watch` on pods, `pods/log`,
-  services and events; `get`/`list` on nodes (cluster-wide; SecGen reports where VMs run). No
-  `patch` on pods is needed (SecGen then applies `secgen.io/phase=ready` from the VM's next
-  boot), and none should be given - it would let the account change a running pod's image;
+  services and events; `get`/`list` on nodes (cluster-wide; the plugin places VMs by node).
+  No `patch` on pods is needed (the plugin then applies `secgen.io/phase=ready` from the VM's
+  next boot), and none should be given - it would let the account change a running pod's image;
 - in the golden namespace: the clone grant above;
 - cluster-wide, only for the `ovn` backend: Kube-OVN `vpcs` and `subnets`. These objects are
   cluster-scoped, so restrict which ones an account may create or change - for example with a
-  `ValidatingAdmissionPolicy` that only admits names and labels belonging to that account's lab
-  namespace. SecGen labels each with `secgen.io/lab-namespace` and names them after the lab.
+  `ValidatingAdmissionPolicy` that only admits objects labelled with, and scoped
+  (`spec.namespaces`) to, that account's lab namespace. The vagrant-kubevirt plugin labels each
+  `vagrant-kubevirt.io/namespace=<lab namespace>` and names them `vk-<hash>`; select on the
+  label, not the name.
 
 ## Egress for labs
 

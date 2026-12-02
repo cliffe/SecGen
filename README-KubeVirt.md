@@ -16,6 +16,10 @@ cd vagrant-kubevirt && gem build vagrant-kubevirt.gemspec
 vagrant plugin install ./vagrant-kubevirt-2.0.0.pre1.gem
 ```
 
+The development container (`docker/secgen-dev.sh`, see [docker/README.md](docker/README.md))
+already has Vagrant and the plugin, pinned to a tested commit; so does the `secgen-lab` Coder
+workspace image.
+
 That has two consequences worth knowing before you start:
 
 - SecGen needs **cluster API access** (a kubeconfig for `kubectl` and `virtctl`), not a
@@ -41,7 +45,7 @@ is what the cluster needs, and one way to set it up.
 
 - A Kubernetes cluster running KubeVirt, with CDI (its `DataVolume` API clones the golden
   images).
-- `kubectl` and `virtctl` on `PATH` on the machine running SecGen, with a kubeconfig
+- `kubectl`, `virtctl` and `rsync` on `PATH` on the machine running SecGen, with a kubeconfig
   (`--kubevirt-kubeconfig` chooses one; otherwise the ambient `KUBECONFIG`/default context is
   used).
 - A storage class for the lab disks that can clone the golden images (the cluster's default
@@ -52,7 +56,9 @@ is what the cluster needs, and one way to set it up.
   either [Kube-OVN](https://kubeovn.github.io/docs/) (as a secondary network; lab networks span
   nodes) or the bridge CNI with [whereabouts](https://github.com/k8snetworkplumbingwg/whereabouts)
   IPAM (lab networks are node-local). Scenarios without networks need neither.
-- Nothing else: this is all `kubectl`/`virtctl`, so no new Ruby gems are needed.
+- [Vagrant](https://developer.hashicorp.com/vagrant) with the vagrant-kubevirt plugin (above).
+  The plugin has no runtime gems of its own: it drives `kubectl`/`virtctl`, so SecGen's
+  Gemfile is unchanged.
 
 ## Preparing golden images
 
@@ -246,23 +252,24 @@ ruby secgen.rb --project projects/kv1 destroy-project
 ruby secgen.rb -s scenarios/examples/remotely_exploitable_user_vulnerability.xml kubevirt-fetch-bases
 ```
 
-`run` and `build-vms` end with the same post-provision tests as the other providers; tests run
-their commands with `vagrant ssh`, which the plugin carries over `virtctl`, so no network path
-into the lab is needed. Per machine, the plugin creates the lab's networks (and waits for them
-to be ready), creates and boots the VM, configures its lab NICs, then provisions it.
+Per machine, the plugin creates the lab's networks (and waits for them to be ready), creates
+and boots the VM, configures its lab NICs, then provisions it. `run` and `build-vms` then
+restart the lab (`vagrant halt`, `vagrant up --no-provision`) and run the same post-provision
+tests as the other providers. Tests use `ssh` with the machine's `vagrant ssh-config`, whose
+`ProxyCommand` is `virtctl port-forward --stdio`, so no network path into the lab is needed and
+parallel checks don't queue on Vagrant's per-machine lock.
 
-`--system <name>` restricts these commands to one system of the scenario (the same option
-that limits the Vagrant commands); `--retries` retries the whole lab rather than individual
-VMs.
+`--system <name>` restricts these commands to one system of the scenario, and `--retries`
+destroys and rebuilds only the VMs that failed, as on the other providers.
 
 ## Networking
 
 Every guest has a `masquerade` interface on the pod network, plus one Multus interface
 for each `<network>` element in its system definition:
 
-- `masquerade` (always, named `default`) is how SecGen reaches the guest (`virtctl ssh`/`scp`,
-  and ports through the API server) and the only interface with a default route, so a lab
-  network cannot cut a guest off from its node;
+- `masquerade` (always, named `default`) is how Vagrant and the tests reach the guest (SSH
+  through `virtctl port-forward`, via the API server) and the only interface with a default
+  route, so a lab network cannot cut a guest off from its node;
 - **nothing outside the cluster can reach a guest on that interface**, and a pod restart moves a
   guest to a new pod-network address, so nothing should depend on it;
 - each scenario network is its own L2 segment (`net1`, `net2`, ... in the order the `<network>`
@@ -290,9 +297,10 @@ only checks CIDR overlap inside one `Vpc`, so two labs (or two networks of one l
 same subnet at the same time without seeing each other - verified with two labs on the same /24
 using the same address: 0% loss inside each, 100% between them. Nothing routes a lab `Vpc` to the
 cluster or to another `Vpc`. KubeVirt's DHCP hands the guest its address and the subnet's MTU
-(Kube-OVN's default 1400) and no default route. `Vpc` and `Subnet` are cluster-scoped, so their
-names carry the lab namespace, they are labelled with it, and SecGen refuses to touch one that
-belongs to another lab. SecGen waits for each `Subnet` to be ready before creating VMs, because
+(Kube-OVN's default 1400) and no default route. `Vpc` and `Subnet` are cluster-scoped, so the
+plugin names them from a hash of the lab namespace and network (`vk-<hash>`, `vk-<hash>-net`),
+labels them `vagrant-kubevirt.io/namespace=<lab namespace>`, and refuses to touch one that
+belongs to another namespace. It waits for each `Subnet` to be ready before creating VMs, because
 Kube-OVN validates a `Subnet` asynchronously and a VM on a rejected one never starts.
 
 The `bridge` backend is described in the next two sections; it is what the provider falls back to
@@ -327,8 +335,8 @@ addresses, and the second lab's interfaces will not come up. SecGen randomises e
 range per build, so this only bites a scenario that fixes its own `range`; give concurrent labs
 different ranges (`--network-ranges`) if you have one.
 
-Interfaces on one VLAN share a bridge, named from the lab namespace and the VLAN tag, so two
-labs on one node never share a segment even if they compute the same VLAN tag.
+Interfaces on one VLAN share a bridge, named from a hash of the lab namespace and network
+(`br-<hash>`), so two labs on one node never share a segment even if they use the same VLAN.
 
 ### A `bridge` lab network is on one node
 
@@ -400,8 +408,9 @@ not per lab:
   provisioned, then `ready` (the KubeVirt counterpart of the Proxmox provider's temporary
   provisioning NIC). A policy that selects `secgen.io/phase notin (provisioning)` isolates
   finished labs and leaves builds alone; the post-provision tests run after a restart, so they
-  already see the finished lab's egress. `ready` is set on the VM template and, when the account
-  may patch pods, on the running pod too; otherwise it takes effect at the VM's next boot. Traffic on a Kube-OVN or bridge lab network does not pass through the
+  already see the finished lab's egress. The plugin sets `ready` (`kv.ready_labels`) on the VM
+  template and, when the account may patch pods, on the running pod too; otherwise it takes
+  effect at the VM's next boot. Traffic on a Kube-OVN or bridge lab network does not pass through the
   primary CNI's policy at all; isolation there comes from each lab having its own segments.
 - **Package mirror.** Some modules add package repositories (Docker, Elastic, sury.org) through
   `secgen_functions::mirror_url`, which sends every KVM guest to Hacktivity's mirror
@@ -427,26 +436,25 @@ configured, the guest cannot use it:
 - with `dnsPolicy: Default` it is the *node's* resolver, which on some distributions is a
   link-local address the guest cannot reach either.
 
-Every puppet module that installs a package then fails, so SecGen always sets `dnsPolicy: None`
-together with an explicit `dnsConfig.nameservers`, defaulting to a public resolver: the guest is
-handed exactly that nameserver, and resolution and package installation then work (verified end
-to end on a booted VM). To point labs at the lab's own resolver instead:
+Every puppet module that installs a package then fails, so the generated Vagrantfile always
+sets `dnsPolicy: None` together with an explicit `dnsConfig.nameservers` (`kv.dns_policy`,
+`kv.dns_nameservers`), defaulting to a public resolver: KubeVirt's DHCP hands the guest exactly
+that nameserver, and resolution and package installation then work. To point labs at the lab's
+own resolver instead:
 
 ```bash
 --kubevirt-namespace secgen-lab --kubevirt-dns 192.0.2.53,192.0.2.54
 ```
 
-The provisioning script also writes the same resolver into the guest's `/etc/resolv.conf` (after
-setting the hostname, so the hostname resolves while it does it), so provisioning does not depend
-on the DHCP handoff alone.
-
 ## Troubleshooting a lab VM
 
 ```bash
+# from the project directory: Vagrant's own view, and a shell on a system
+cd projects/<project> && vagrant status && vagrant ssh <system>
+
 # what exists for the lab
-kubectl get vm,vmi,dv,pvc -n secgen-lab
-virtctl -n secgen-lab ssh --username vagrant \
-  --identity-file lib/resources/kubevirt/vagrant_insecure_key vm/<vm> -- 'sudo puppet --version'
+kubectl get vm,vmi,dv,pvc,network-attachment-definitions -n secgen-lab
+kubectl get vpcs.kubeovn.io,subnets.kubeovn.io -l vagrant-kubevirt.io/namespace=secgen-lab
 
 # a console, for anything that never came up (no ssh, wrong network, boot failure)
 virtctl -n secgen-lab console vm/<vm>
@@ -456,7 +464,8 @@ virtctl -n secgen-lab port-forward vm/<vm> 8080:80
 ```
 
 Guest logs from the build are in the output of `build-vms` (Vagrant's puppet provisioner
-output; `--verbose` streams it).
+output; `--verbose` streams it). If SecGen's summary of a failed `vagrant up` is not enough, run
+`vagrant up <system>` in the project directory to see the plugin's own messages.
 Anything the modules left behind is on the VM's root disk, which is a full clone of the golden
 image.
 
@@ -487,5 +496,5 @@ Rebuilding a project that already exists in the same directory moves the previou
 - **No snapshots.** `--snapshot` is ignored (it is a Vagrant provider feature), and so is
   `--gui-output`, `--nopae`, `--hwvirtex`, `--vtxvpid` and `--cpu-cores` (use
   `--kubevirt-cpus`).
-- **`--retries` retries the whole lab**, not individual VMs.
-- The generated `Vagrantfile` is written for reference only - it is not used, and says so.
+- **Synced folders are `rsync` only** (the project is copied to `/vagrant` for puppet, over
+  the same `virtctl` proxy), so `rsync` must be installed where SecGen runs. No NFS/SMB.

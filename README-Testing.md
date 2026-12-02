@@ -4,7 +4,7 @@ This document describes how SecGen verifies that a module provisions correctly a
 
 ## Overview
 
-A module may ship a post-provision test at `secgen_test/<name>.rb`, which is a subclass of `PostProvisionTest` (`lib/objects/post_provision_test.rb`) and is copied into every generated project. On a Proxmox build, tests reach each VM through the QEMU Guest Agent over the Proxmox REST API rather than over SSH; this requires no network path into the guest, so tests continue to work after the provisioning NIC has been removed and the VM has rebooted onto its isolated VLAN. Tier 3 (exploit) checks are run from an attacker VM inside the same scenario, identified by a base of `<type>attack</type>`, so that the exploit travels over the scenario's own network.
+A module may ship a post-provision test at `secgen_test/<name>.rb`, which is a subclass of `PostProvisionTest` (`lib/objects/post_provision_test.rb`) and is copied into every generated project. On a Proxmox build, tests reach each VM through the QEMU Guest Agent over the Proxmox REST API rather than over SSH; this requires no network path into the guest, so tests continue to work after the provisioning NIC has been removed and the VM has rebooted onto its isolated VLAN. On a KubeVirt build, tests reach each VM over SSH through the API server (`virtctl port-forward`, the same path Vagrant uses), so they need no network path into the lab either. Tier 3 (exploit) checks are run from an attacker VM inside the same scenario, identified by a base of `<type>attack</type>`, so that the exploit travels over the scenario's own network.
 
 Two commands build, test and then destroy:
 

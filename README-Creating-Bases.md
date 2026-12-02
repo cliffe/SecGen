@@ -26,9 +26,9 @@ A box must let the `vagrant` user log in with Vagrant's insecure key (keep both 
 
 ## KubeVirt golden images
 
-KubeVirt has no Vagrant plugin, so SecGen does not build its VMs with Vagrant there: for each
-VM it clones a *golden image* - a PVC holding the base's disk, kept in its own namespace -
-into the lab namespace. A base that can be used on KubeVirt declares the PVC it clones from:
+On KubeVirt, Vagrant (with the vagrant-kubevirt plugin) does not start from a box: for each VM
+it clones a *golden image* - a PVC holding the base's disk, kept in its own namespace - into
+the lab namespace. A base that can be used on KubeVirt declares the PVC it clones from:
 
 ```xml
 <kubevirt_image>secgen-base-bookworm-desktop-kde</kubevirt_image>
@@ -38,9 +38,8 @@ in its `secgen_metadata.xml`, next to `esxi_url` and `proxmox_template`. Store t
 publishing the base: it is never modified, so it can be reused by every lab. Everything in
 this guide applies to it (puppet, the insecure keys in `vagrant`'s `authorized_keys`,
 passwordless sudo, fresh apt package lists); the only difference is the packaging step - see
-[README-KubeVirt.md](README-KubeVirt.md) for how the base is uploaded as a PVC, the cluster
-RBAC that cross-namespace clones need, and the phase 1 networking limitation
-(pod/masquerade only).
+[README-KubeVirt.md](README-KubeVirt.md) for how the base is uploaded as a PVC (SecGen can do it
+from the base's box) and the cluster RBAC that cross-namespace clones need.
 
 ## Updating repository certificates
 

@@ -9,6 +9,7 @@
   <description>A single VM for developing against QEMU directly: nested KVM, QEMU, libvirt and build
     tools, with disposable guests started by the devbox-new-target command. Needs nested
     virtualisation enabled on the Proxmox node.</description>
+  <lab_sheet_url>https://cliffe.github.io/HacktivityLabSheets/labs/projects/qemu-kvm-devbox/</lab_sheet_url>
 
   <type>test</type>
 

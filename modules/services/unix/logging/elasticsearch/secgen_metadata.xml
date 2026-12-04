@@ -7,13 +7,21 @@
   <author>Thomas Shaw</author>
   <author>Elastic</author>
   <module_license>Apache v2</module_license>
-  <description>TODO</description>
+  <description>Elasticsearch 7.10 (free basic licence) as a single node. With enable_security, the node
+    uses HTTPS (a self-signed CA in /etc/elasticsearch/certs), generates the built-in users'
+    passwords into /root/es-passwords.txt and gives each account a superuser login (also used
+    for Kibana). Kibana and Logstash with enable_security must run on the same system, as they
+    read those passwords and the CA locally.</description>
 
   <type>log_tool</type>
   <platform>linux</platform>
 
   <read_fact>elasticsearch_ip</read_fact>
   <read_fact>elasticsearch_port</read_fact>
+  <!-- true: HTTPS, authentication, generated passwords (needed for Kibana's detection engine) -->
+  <read_fact>enable_security</read_fact>
+  <!-- accounts (JSON, as from the account generator) given a superuser login when security is on -->
+  <read_fact>accounts</read_fact>
 
   <default_input into="elasticsearch_ip">
     <value>localhost</value>
@@ -21,6 +29,14 @@
 
   <default_input into="elasticsearch_port">
     <value>9200</value>
+  </default_input>
+
+  <default_input into="enable_security">
+    <value>false</value>
+  </default_input>
+
+  <default_input into="accounts">
+    <value></value>
   </default_input>
 
   <memory_required>8192</memory_required>

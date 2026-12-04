@@ -28,6 +28,15 @@ class AuditbeatTest < PostProvisionTest
       elsif lport
         test_local_command('logstash port configured', "grep -F ':#{lport}' #{conf}", ":#{lport}")
       end
+      fim = (self.json_inputs['file_integrity_paths'] || []).reject { |x| x.to_s.strip.empty? }
+      unless fim.empty?
+        # the merged config: both modules run, file_integrity recursive over each path
+        export = 'auditbeat export config -c /etc/auditbeat/auditbeat.yml --path.home /usr/share/auditbeat'
+        test_local_command('auditd module still configured', export, 'module: auditd')
+        test_local_command('file_integrity module configured', export, 'module: file_integrity')
+        test_local_command('file_integrity recursive', export, 'recursive: true')
+        fim.each { |path| test_local_command("file_integrity watches #{path}", export, "- #{path}") }
+      end
     end
     tier(2) do
       test_command_succeeds('auditbeat service active', 'systemctl is-active auditbeat')

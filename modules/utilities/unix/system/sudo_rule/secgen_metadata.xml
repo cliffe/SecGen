@@ -1,0 +1,49 @@
+<?xml version="1.0"?>
+
+<utility xmlns="http://www.github/cliffe/SecGen/utility"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://www.github/cliffe/SecGen/utility">
+  <name>Sudo rule</name>
+  <author>Thomas Shaw</author>
+  <module_license>MIT</module_license>
+  <description>Lets one user run a list of commands as root through sudo, optionally without a
+    password. Writes a single drop-in file, /etc/sudoers.d/secgen-USERNAME (or the name given in
+    rule_name), checked with visudo before it is installed, and leaves the rest of the sudo configuration alone. Use it to plant a
+    narrow sudo rule (for example a program with a shell escape, for a privilege escalation step).
+  </description>
+
+  <type>system</type>
+  <type>sudo</type>
+  <platform>linux</platform>
+
+  <read_fact>username</read_fact>
+  <read_fact>commands</read_fact>
+  <read_fact>nopasswd</read_fact>
+  <read_fact>rule_name</read_fact>
+
+  <default_input into="username">
+    <value>vagrant</value>
+  </default_input>
+  <!-- full paths, one per value -->
+  <default_input into="commands">
+    <value>/usr/bin/id</value>
+  </default_input>
+  <default_input into="nopasswd">
+    <value>true</value>
+  </default_input>
+  <!-- the drop-in file's name in /etc/sudoers.d (letters, digits, '-' and '_' only). Empty by
+       default, which keeps the name secgen-USERNAME; set it when the file name must not give the
+       user away (for example a lab where students hunt for the account). -->
+  <default_input into="rule_name">
+    <value></value>
+  </default_input>
+
+  <conflict>
+    <module_path>.*bases/debian_(stretch|buster|wheezy)</module_path>
+  </conflict>
+
+  <CyBOK KA="OSV" topic="Primitives for Isolation and Mediation">
+    <keyword>Access controls and operating systems</keyword>
+  </CyBOK>
+
+</utility>

@@ -25,9 +25,20 @@ class KibanaTest < PostProvisionTest
       end
       es_ip = json_inputs['elasticsearch_ip']&.first
       es_port = json_inputs['elasticsearch_port']&.first
+      scheme = secure? ? 'https' : 'http'
       if es_ip && es_port
         test_local_command('kibana.yml elasticsearch.hosts', 'cat /etc/kibana/kibana.yml',
-                           "http://#{es_ip}:#{es_port}")
+                           "#{scheme}://#{es_ip}:#{es_port}")
+      end
+      if secure?
+        test_local_command('kibana.yml elasticsearch.username', 'cat /etc/kibana/kibana.yml', 'elasticsearch.username: "kibana_system"')
+        # the password is not in kibana.yml: systemd loads it from a root-only file
+        test_local_command('kibana.yml password from the environment', 'cat /etc/kibana/kibana.yml', '${KIBANA_ES_PASSWORD}')
+        test_local_command('credentials file root only', 'stat -c "%U:%G %a" /etc/kibana/secgen-es-credentials.env', 'root:root 600')
+        test_local_command('credentials file loaded by systemd', 'systemctl show kibana -p EnvironmentFiles', '/etc/kibana/secgen-es-credentials.env')
+        test_local_command('elasticsearch CA installed', 'stat -c "%U:%G %a" /etc/kibana/es-ca.crt', 'root:kibana 640')
+        # the package's /etc/default/kibana must be intact (it sets KBN_PATH_CONF)
+        test_local_command('/etc/default/kibana intact', 'cat /etc/default/kibana', 'KBN_PATH_CONF')
       end
     end
     tier(1) do
@@ -45,7 +56,19 @@ class KibanaTest < PostProvisionTest
       test_local_command('kibana process owner', 'ps -eo user:20,args | grep [k]ibana', 'kibana')
       test_service_up
       test_http('/api/status', port: self.port, match: 'overall')
+      if secure?
+        # green only once Kibana has logged in to Elasticsearch as kibana_system
+        test_local_command('kibana connected to elasticsearch',
+                           "curl -s http://#{json_inputs['kibana_ip']&.first || 'localhost'}:#{self.port}/api/status | grep -o '\"overall\":{[^}]*' | grep -o '\"state\":\"[a-z]*\"'",
+                           '"state":"green"')
+        # Kibana's own pages need a login
+        test_http('/login', port: self.port, status: 200, label: 'login page served')
+      end
     end
+  end
+
+  def secure?
+    json_inputs['enable_security']&.first.to_s == 'true'
   end
 
   def wait_for_kibana

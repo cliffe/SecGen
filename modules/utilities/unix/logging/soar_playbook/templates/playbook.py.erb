@@ -1,0 +1,240 @@
+#!/usr/bin/env python3
+"""SOAR playbook: respond to open SIEM alerts without waiting for a person.
+
+For each address with open alerts in Kibana's detection engine, the playbook:
+
+  1. enriches it: what does the threat intelligence list say?       (TODO 1, enrich)
+  2. decides: block it, ignore it, or ask the analyst?              (TODO 2, decide)
+  3. contains it: blocks the address on the desktop's firewall      (TODO 3, contain)
+  4. records it: marks the alerts in progress (or closed) and opens
+     a case in Kibana                                              (done for you)
+
+Run it from this directory:
+
+  ./playbook.py             asks for your Kibana password, then acts
+  ./playbook.py --dry-run   shows what it would do, changes nothing
+
+Set SOAR_KIBANA_PASSWORD in the environment to skip the password prompt.
+"""
+import argparse
+import base64
+import csv
+import datetime
+import getpass
+import json
+import os
+import shlex
+import subprocess
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+KIBANA = '<%= @kibana_url %>'
+KIBANA_USER = '<%= @username %>'
+DESKTOP = '<%= @desktop_ip %>'
+HERE = os.path.dirname(os.path.abspath(__file__))
+INTEL_FILE = os.path.join(HERE, 'threat_intel.csv')
+SSH_KEY = os.path.join(HERE, 'soar_key')
+
+
+# ---------------------------------------------------------------------------
+# The parts you write
+# ---------------------------------------------------------------------------
+
+def enrich(ip, intel):
+    """TODO 1: what does the threat intelligence list say about ip?
+
+    intel is a dict that maps each address in threat_intel.csv to its row, itself a
+    dict with the keys 'indicator', 'verdict', 'source' and 'note'.
+    Return the row for ip, or None when the list does not mention ip.
+    """
+    raise NotImplementedError('TODO 1 (enrich): look ip up in intel')
+
+
+def decide(ip, intel_row):
+    """TODO 2: choose the response for ip. Return 'block', 'ignore' or 'ask'.
+
+    intel_row is what enrich() returned (a row, or None).
+    'block' acts at once with no person involved; 'ignore' closes the alerts as expected
+    activity; 'ask' leaves the choice to the analyst. Look at the verdicts used in
+    threat_intel.csv and decide which ones the playbook can safely act on by itself.
+    """
+    raise NotImplementedError("TODO 2 (decide): return 'block', 'ignore' or 'ask'")
+
+
+def contain(ip):
+    """TODO 3: block ip on the desktop, then return True if that worked.
+
+    run_on_desktop(args) runs one command on the desktop as the soar user and returns
+    (ok, output). That user may run /usr/sbin/iptables as root with 'sudo -n' and
+    nothing else. Insert a rule at the top of the INPUT chain that drops everything
+    from ip.
+    """
+    raise NotImplementedError('TODO 3 (contain): block ip with iptables on the desktop')
+
+
+# ---------------------------------------------------------------------------
+# Helpers (provided)
+# ---------------------------------------------------------------------------
+
+class Kibana:
+    """A minimal Kibana API client (HTTP basic authentication, JSON in and out)."""
+
+    def __init__(self, url, user, password):
+        self.url = url.rstrip('/')
+        token = base64.b64encode(f'{user}:{password}'.encode()).decode()
+        self.headers = {'Authorization': 'Basic ' + token, 'kbn-xsrf': 'soar-playbook',
+                        'Content-Type': 'application/json'}
+
+    def call(self, method, path, body=None):
+        data = json.dumps(body).encode() if body is not None else None
+        req = urllib.request.Request(self.url + path, data=data, method=method, headers=self.headers)
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                return json.load(resp)
+        except urllib.error.HTTPError as e:
+            if e.code == 401:
+                sys.exit(f'Kibana rejected the login for {KIBANA_USER}: wrong password?')
+            sys.exit(f'Kibana answered {e.code} to {method} {path}: {e.read()[:300].decode(errors="replace")}')
+        except urllib.error.URLError as e:
+            sys.exit(f'Cannot reach Kibana at {self.url}: {e.reason}')
+
+
+def open_alerts(kb):
+    """Open alerts grouped by source address: {ip: [alert, ...]}.
+
+    Each alert is a dict with 'id', 'rule' (the rule's name) and 'count' (the number of
+    events behind a threshold alert). Alerts with no source address are listed and skipped.
+    """
+    body = {'size': 500, 'query': {'bool': {'filter': [{'term': {'signal.status': 'open'}}]}}}
+    hits = kb.call('POST', '/api/detection_engine/signals/search', body)['hits']['hits']
+    grouped, skipped = {}, {}
+    for h in hits:
+        src = h['_source']
+        ip = (src.get('source') or {}).get('ip') or src.get('source.ip')
+        rule = src.get('signal', {}).get('rule', {}).get('name', '?')
+        if not ip:
+            skipped[rule] = skipped.get(rule, 0) + 1
+            continue
+        grouped.setdefault(ip, []).append({'id': h['_id'], 'rule': rule,
+                                           'count': src.get('threshold_count')})
+    for rule, n in sorted(skipped.items()):
+        print(f'(skipped {n} open alert(s) from "{rule}": no source address to act on)')
+    return grouped
+
+
+def set_status(kb, alerts, status):
+    """Set the status of alerts: 'open', 'in-progress' or 'closed'."""
+    kb.call('POST', '/api/detection_engine/signals/status',
+            {'signal_ids': [a['id'] for a in alerts], 'status': status})
+
+
+def case_exists(kb, ip):
+    """True if an open case is already tagged with ip."""
+    q = urllib.parse.urlencode({'tags': ip, 'status': 'open'})
+    return kb.call('GET', '/api/cases/_find?' + q).get('total', 0) > 0
+
+
+def open_case(kb, title, description, tags):
+    """Open a Kibana case (Security > Cases) and return its id."""
+    body = {'title': title, 'description': description, 'tags': tags,
+            'connector': {'id': 'none', 'name': 'none', 'type': '.none', 'fields': None}}
+    return kb.call('POST', '/api/cases', body)['id']
+
+
+def run_on_desktop(args):
+    """Run one command on the desktop as the soar user, over SSH with the playbook's key.
+
+    args is a list, such as ['sudo', '-n', '/usr/sbin/iptables', '-L', 'INPUT'].
+    Returns (ok, output): ok is True when the command exited with status 0.
+    """
+    ssh = ['ssh', '-i', SSH_KEY, '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10',
+           '-o', 'StrictHostKeyChecking=accept-new',
+           '-o', 'UserKnownHostsFile=' + os.path.join(HERE, 'known_hosts'),
+           f'soar@{DESKTOP}', ' '.join(shlex.quote(a) for a in args)]
+    r = subprocess.run(ssh, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60)
+    return r.returncode == 0, r.stdout.strip()
+
+
+def load_intel():
+    with open(INTEL_FILE, newline='') as f:
+        return {row['indicator']: row for row in csv.DictReader(f)}
+
+
+def ask_analyst(ip, intel_row):
+    if not sys.stdin.isatty():
+        print('  (no analyst at the keyboard: leaving it open)')
+        return False
+    answer = input(f'  Analyst: block {ip}? [y/N] ')
+    return answer.strip().lower() in ('y', 'yes')
+
+
+def record(kb, ip, alerts, intel_row, action):
+    """Step 4: update the alerts and, for a block, open a case."""
+    if action == 'ignore':
+        set_status(kb, alerts, 'closed')
+        print('  alerts closed (expected activity)')
+        return
+    set_status(kb, alerts, 'in-progress')
+    print('  alerts set to in-progress')
+    if case_exists(kb, ip):
+        print(f'  a case for {ip} is already open')
+        return
+    rules = sorted({a['rule'] for a in alerts})
+    intel = (f"{intel_row['verdict']}: {intel_row['note']} (source: {intel_row['source']})"
+             if intel_row else 'not in the threat intelligence list')
+    when = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC')
+    description = (f'Opened by the SOAR playbook at {when}.\n\n'
+                   f'Source address: {ip}\n'
+                   f'Alerts: {len(alerts)} from {", ".join(rules)}\n'
+                   f'Threat intelligence: {intel}\n'
+                   f'Action taken: blocked on {DESKTOP} (iptables INPUT DROP)\n\n'
+                   'Next: confirm whether any login from this address succeeded, then decide '
+                   'whether to keep the block.')
+    case_id = open_case(kb, f'Blocked {ip}: {", ".join(rules)}', description, ['soar', ip])
+    print(f'  case opened ({case_id})')
+
+
+def main():
+    parser = argparse.ArgumentParser(description='Respond to open SIEM alerts.')
+    parser.add_argument('--dry-run', action='store_true', help='show what would be done, change nothing')
+    args = parser.parse_args()
+
+    password = os.environ.get('SOAR_KIBANA_PASSWORD') or getpass.getpass(f'Kibana password for {KIBANA_USER}: ')
+    kb = Kibana(KIBANA, KIBANA_USER, password)
+    intel = load_intel()
+
+    alerts = open_alerts(kb)
+    if not alerts:
+        print('No open alerts with a source address. Nothing to do.')
+        return
+    try:
+        for ip, group in sorted(alerts.items()):
+            rules = sorted({a['rule'] for a in group})
+            print(f'\n{ip}: {len(group)} open alert(s) from {", ".join(rules)}')
+
+            row = enrich(ip, intel)
+            print('  intel:', f"{row['verdict']} ({row['note']})" if row else 'not in the list')
+
+            action = decide(ip, row)
+            if action not in ('block', 'ignore', 'ask'):
+                sys.exit(f"decide() returned {action!r}: it must return 'block', 'ignore' or 'ask'")
+            if action == 'ask':
+                action = 'block' if ask_analyst(ip, row) else 'leave'
+            print('  decision:', action)
+
+            if args.dry_run or action == 'leave':
+                continue
+            if action == 'block':
+                if not contain(ip):
+                    print('  containment FAILED, so the alerts stay open')
+                    continue
+                print('  blocked on the desktop')
+            record(kb, ip, group, row, action)
+    except NotImplementedError as e:
+        sys.exit(f'\nNot finished yet: {e}. Nothing was changed for this address.')
+
+
+if __name__ == '__main__':
+    main()

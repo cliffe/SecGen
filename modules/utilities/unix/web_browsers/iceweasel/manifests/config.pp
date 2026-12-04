@@ -5,6 +5,26 @@ class iceweasel::config {
   $start_pages = $secgen_params['start_page']
   $disable_proxy = str2bool($secgen_params['disable_proxy'][0])
   $disable_https_upgrade = str2bool($secgen_params['disable_https_upgrade'][0])
+  $wait_for_start_page = str2bool($secgen_params['autostart_wait_for_start_page'][0])
+
+  # Autostart can wait for the (first) start page to answer before opening
+  # Firefox, for start pages served by slow-starting services (e.g. Kibana).
+  if $autostart and $wait_for_start_page and $start_pages[0] {
+    $wait_url = $start_pages[0]
+    ensure_packages(['curl'])
+    file { '/usr/local/bin/secgen-firefox-autostart':
+      ensure  => file,
+      owner   => 'root',
+      group   => 'root',
+      mode    => '0755',
+      content => template('iceweasel/wait-then-firefox.sh.erb'),
+    }
+    $autostart_desktop = {
+      content => "[Desktop Entry]\nName=Iceweasel\nGenericName=Iceweasel web browser\nComment=Autostart script (waits for the start page)\nExec=/usr/local/bin/secgen-firefox-autostart\nTerminal=false\nType=Application\nX-GNOME-Autostart-enabled=true\n",
+    }
+  } else {
+    $autostart_desktop = { source => 'puppet:///modules/iceweasel/iceweasel.desktop' }
+  }
   # Setup IW for each user account
   $accounts.each |$raw_account| {
     $account = parsejson($raw_account)
@@ -56,9 +76,9 @@ class iceweasel::config {
 
       file { "$home_dir/.config/autostart/iceweasel.desktop":
         ensure => file,
-        source => 'puppet:///modules/iceweasel/iceweasel.desktop',
         owner  => $username,
         group  => $username,
+        *      => $autostart_desktop,
       }
     }
   }

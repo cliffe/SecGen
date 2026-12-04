@@ -8,17 +8,87 @@ filter {
   ruby {
     path => "/etc/logstash/combined_path.rb"
   }
+
+  # sshd lines from auth.log (shipped raw by Filebeat): parse the user and the
+  # client address into ECS fields, so they can be searched and counted.
+  if [message] and "sshd" in [message] {
+    grok {
+      match => { "message" => [
+        "Failed password for (?:invalid user )?%{USERNAME:[user][name]} from %{IP:[source][ip]} port %{INT:[source][port]:int}",
+        "Accepted %{WORD} for %{USERNAME:[user][name]} from %{IP:[source][ip]} port %{INT:[source][port]:int}",
+        "Invalid user %{USERNAME:[user][name]} from %{IP:[source][ip]} port %{INT:[source][port]:int}"
+      ] }
+      add_tag => ["sshd_parsed"]
+      tag_on_failure => []
+    }
+    if "sshd_parsed" in [tags] {
+      if [message] =~ /Accepted / {
+        mutate { add_field => { "[event][outcome]" => "success" } }
+      } else {
+        mutate { add_field => { "[event][outcome]" => "failure" } }
+      }
+      mutate { add_field => { "[event][category]" => "authentication" } }
+    }
+  }
+
+  # Lines Filebeat ships from a log file: take the event time from the line
+  # itself (not the time Logstash received it), and give each line an ID made
+  # from its content. A log edited in place (truncated and rewritten, as when
+  # an attacker removes their lines) is read again from the start; its lines
+  # then overwrite their earlier copies instead of coming back as new events
+  # stamped with the current time. Other events get a random ID.
+  if [@metadata][beat] == "filebeat" and [message] {
+    grok {
+      match => { "message" => [
+        "^%{TIMESTAMP_ISO8601:[@metadata][log_time]} ",
+        "^%{SYSLOGTIMESTAMP:[@metadata][log_time]} "
+      ] }
+      tag_on_failure => []
+    }
+    if [@metadata][log_time] {
+      date {
+        match => ["[@metadata][log_time]", "ISO8601", "MMM  d HH:mm:ss", "MMM dd HH:mm:ss"]
+        tag_on_failure => ["_log_time_unparsed"]
+      }
+    }
+    fingerprint {
+      source => ["[host][name]", "[log][file][path]", "message"]
+      concatenate_sources => true
+      method => "SHA1"
+      target => "[@metadata][doc_id]"
+    }
+  } else {
+    fingerprint {
+      method => "UUID"
+      target => "[@metadata][doc_id]"
+    }
+  }
+
+  # Auditbeat's auditd events keep the remote address in auditd.data.addr:
+  # copy it into the ECS field source.ip so both sources can be queried alike.
+  if [auditd][data][addr] and ![source][ip] {
+    if [auditd][data][addr] =~ /^\d{1,3}(\.\d{1,3}){3}$/ {
+      mutate { copy => { "[auditd][data][addr]" => "[source][ip]" } }
+    }
+  }
 }
 
 output {
   elasticsearch {
-    hosts => "<%= @elasticsearch_ip-%>:<%= @elasticsearch_port-%>"
-    manage_template => false
+<% if @enable_security -%>
+    hosts => ["https://<%= @elasticsearch_ip -%>:<%= @elasticsearch_port -%>"]
+    cacert => "/etc/logstash/es-ca.crt"
+    user => "logstash_writer"
+    password => "${LOGSTASH_ES_PASSWORD}"
+<% else -%>
+    hosts => ["<%= @elasticsearch_ip -%>:<%= @elasticsearch_port -%>"]
+<% end -%>
+    ilm_enabled => false
+    manage_template => true
+    template => "/etc/logstash/secgen-beats-template.json"
+    template_name => "secgen-beats"
+    template_overwrite => true
     index => "%{[@metadata][beat]}-%{+YYYY.MM.dd}"
+    document_id => "%{[@metadata][doc_id]}"
   }
-  # Write to file as well as pushing to elasticsearch for testing, can be removed eventually...
-  file {
-    path => "/tmp/logstash.log"
-  }
-  stdout { codec => rubydebug }
 }

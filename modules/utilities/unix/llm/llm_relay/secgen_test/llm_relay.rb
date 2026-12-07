@@ -11,11 +11,13 @@ class LlmRelayTest < PostProvisionTest
     super
     conf = '/etc/nginx/conf.d/secgen_llm_relay.conf'
     # listen_port / upstream_url come from the inputs; if the build did not record them, read what nginx was given
-    port = (json_inputs['listen_port']&.first || run_command("grep -oP 'listen \\K\\d+' #{conf} | head -1")[:stdout].strip).to_i
+    port = (json_inputs['listen_port']&.first || run_command("grep -oP 'listen (\\S+:)?\\K\\d+' #{conf} | head -1")[:stdout].strip).to_i
     upstream_cfg = json_inputs['upstream_url']&.first&.sub(%r{/+$}, '')
     # allowed_networks / lab_inbound_ports: empty strings mean "not set" (the defaults are empty)
     allowed = (json_inputs['allowed_networks'] || []).reject(&:empty?)
     inbound = (json_inputs['lab_inbound_ports'] || []).reject(&:empty?)
+    # per-client limits (defaults in the metadata; only checked against the config when the build recorded them)
+    limits = %w[rate_limit rate_burst max_connections max_body_size].to_h { |k| [k, json_inputs[k]&.first] }
     # whether the relay adds the key itself (secgen.rb --llm-api-key) or passes clients' through
     adds_key = run_command('grep -q "proxy_set_header Authorization" /etc/nginx/conf.d/secgen_llm_relay.conf && echo yes')[:stdout].include?('yes')
     tier(1) do
@@ -28,9 +30,29 @@ class LlmRelayTest < PostProvisionTest
       test_command_succeeds('nftables.conf generated', 'test -s /etc/nftables.conf')
       test_local_command('nftables enabled at boot', 'systemctl is-enabled nftables', 'enabled')
       test_command_succeeds('sysctl drop-in present', 'grep -q "net.ipv4.ip_forward = 0" /etc/sysctl.d/90-secgen-llm-relay.conf')
+      # the internal NIC accepts nothing new, whatever the source address
+      test_local_command('firewall drops new traffic on the internal NIC', 'cat /etc/nftables.conf',
+                         'drop comment "nothing new from the internal network"')
       test_local_command('nginx enabled at boot', 'systemctl is-enabled nginx', 'enabled')
-      # listen_port: the relay listens where it was told to
-      test_local_command("nginx configured to listen on #{port}", "grep -E '^\\s*listen ' #{conf}", "listen #{port};")
+      # listen_port: the relay listens where it was told to, on its lab address(es) and 127.0.0.1
+      test_local_command("nginx configured to listen on #{port}", "grep -E '^\\s*listen ' #{conf}", ":#{port};")
+      # only the relayed endpoints, each an exact location with one method
+      %w[/api/v1/chat/completions /api/v1/models].each do |path|
+        test_local_command("exact location #{path}", "grep -F 'location = #{path} ' #{conf}", path)
+      end
+      test_command_succeeds('no regex locations', "! grep -E 'location\\s+~' #{conf}")
+      test_local_command('chat/completions accepts POST only', "grep -A1 'location = /api/v1/chat/completions ' #{conf}",
+                         'limit_except POST')
+      # rate_limit / rate_burst / max_connections / max_body_size: per-client limits as configured
+      test_local_command('request rate limit zone', "grep limit_req_zone #{conf}",
+                         limits['rate_limit'] ? "rate=#{limits['rate_limit']}r/m" : 'zone=secgen_llm_relay_req')
+      test_local_command('request burst', "grep -E '^\\s*limit_req ' #{conf}",
+                         limits['rate_burst'] ? "burst=#{limits['rate_burst']} " : 'zone=secgen_llm_relay_req')
+      test_local_command('connection limit', "grep -E '^\\s*limit_conn ' #{conf}",
+                         limits['max_connections'] ? "secgen_llm_relay_conn #{limits['max_connections']};" : 'secgen_llm_relay_conn')
+      test_local_command('request body limit', "grep client_max_body_size #{conf}",
+                         limits['max_body_size'] ? "client_max_body_size #{limits['max_body_size']};" : 'client_max_body_size')
+      test_command_succeeds('nginx denies other clients', "grep -qE '^\\s*deny all;' #{conf}")
       # upstream_url: proxied to the configured API
       test_local_command('nginx proxies to upstream_url', "grep proxy_pass #{conf}", upstream_cfg) if upstream_cfg
       # allowed_networks: each CIDR is an nginx allow rule and a firewall client network
@@ -56,6 +78,14 @@ class LlmRelayTest < PostProvisionTest
       test_http('/', status: 403, port: port)
       # only the two endpoints are relayed: anything else on the gateway is refused by the relay
       test_http('/api/v1/admin', status: 403, port: port)
+      # a relayed path with the wrong method, or with more after it, is refused too
+      test_http('/api/v1/chat/completions', status: 403, port: port)
+      test_http('/api/v1/models/x', status: 403, port: port)
+      # nginx is on the lab address(es) and 127.0.0.1, not every address (so not the internal network's)
+      if run_command("grep -q 'listen 127.0.0.1:#{port};' #{conf} && echo yes")[:stdout].include?('yes')
+        test_command_succeeds("nginx not listening on all addresses on #{port}",
+                              "! ss -Hltn | awk '{print $4}' | grep -Ex '(0\\.0\\.0\\.0|\\*|\\[::\\]):#{port}'", tier: 2)
+      end
       # Through the relay to the upstream API: any reply from the gateway (401 without a key) shows the relay VM
       # kept its internal NIC and can reach the gateway; 502/504 = it can't.
       code = run_command("curl -s -m 30 -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' " \
@@ -88,6 +118,21 @@ class LlmRelayTest < PostProvisionTest
     end
     # With a key on the relay, talk to the model itself: the LLM service is online and answers through the relay
     tier(3) { test_llm_interaction(port) } if adds_key
+    # last, so it can't hold up the calls above: the rate limit really answers 429
+    tier(2) { test_rate_limited(port, (limits['rate_burst'] || run_command("grep -oP 'burst=\\K\\d+' #{conf}")[:stdout]).to_i) }
+  end
+
+  # Requests past rate_burst get 429. GETs to chat/completions are counted by limit_req and then refused by
+  # limit_except (403), so this sends nothing to the gateway.
+  def test_rate_limited(port, burst)
+    return skip_check('rate limit answers 429', "burst #{burst} too large to test quickly") if burst > 200
+    out = run_command("for i in $(seq #{burst + 5}); do curl -s -m 5 -o /dev/null -w '%{http_code} ' " \
+                      "http://127.0.0.1:#{port}/api/v1/chat/completions; done")[:stdout].split
+    if out.first == '403' && out.include?('429')
+      pass_check('rate limit answers 429', "#{out.count('403')} refused by method, then #{out.count('429')} x 429")
+    else
+      fail_check('rate limit answers 429', "codes: #{out.join(' ')}")
+    end
   end
 
   def test_llm_interaction(port)

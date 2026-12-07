@@ -8,8 +8,9 @@
   <module_license>GPLv3</module_license>
   <description>An nginx reverse proxy that lets lab VMs on an isolated network use the local LLMs (an
     OpenAI-compatible API such as the Spark LLM gateway) without joining the internal network. Only the
-    chat completions and model list endpoints are relayed, and the relay can add the API key itself so
-    that no key is stored on a student VM. Clients use http://&lt;relay IP&gt;:&lt;listen_port&gt;/api/v1/
+    chat completions and model list endpoints are relayed (exact paths, one method each), and the relay can add
+    the API key itself so that no key is stored on a student VM. Each client IP is limited to rate_limit requests
+    a minute and max_connections at once. Clients use http://&lt;relay IP&gt;:&lt;listen_port&gt;/api/v1/
     as their base URL (e.g. the ghidra module's llm_relay_ip input).
     The system needs an internal network as well as its lab network: add &lt;network type="internal_network"/&gt;
     to it. The module checks for it (the secgen_internal_network fact) and fails clearly without it.
@@ -37,6 +38,13 @@
   <read_fact>allowed_networks</read_fact>
   <!-- further TCP ports to accept from the lab subnets, e.g. Hackerbot's when sharing its VM -->
   <read_fact>lab_inbound_ports</read_fact>
+  <!-- limits per client IP, so one student cannot tie up the shared gateway (over the limit, clients get 429):
+       requests a minute, how many of those may arrive at once, and connections open at a time -->
+  <read_fact>rate_limit</read_fact>
+  <read_fact>rate_burst</read_fact>
+  <read_fact>max_connections</read_fact>
+  <!-- largest request body (nginx size, e.g. 2m): a decompiled function, or an agent's conversation so far -->
+  <read_fact>max_body_size</read_fact>
 
   <default_input into="upstream_url">
     <value>http://172.22.222.222:8080</value>
@@ -49,6 +57,19 @@
   </default_input>
   <default_input into="lab_inbound_ports">
     <value></value>
+  </default_input>
+  <!-- a baseline, to be tuned against an agent (REA) session, which makes many calls in a row -->
+  <default_input into="rate_limit">
+    <value>30</value>
+  </default_input>
+  <default_input into="rate_burst">
+    <value>10</value>
+  </default_input>
+  <default_input into="max_connections">
+    <value>4</value>
+  </default_input>
+  <default_input into="max_body_size">
+    <value>2m</value>
   </default_input>
 
   <conflict>

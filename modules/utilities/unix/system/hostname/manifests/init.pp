@@ -6,10 +6,9 @@ class hostname::init {
   $raw_domain = $secgen_parameters['domain']
 
   if $raw_domain and $raw_domain[0] and $raw_domain[0] != '' {
-    $fqdn = "${short}.${raw_domain[0]}"
-    $hosts_line = "127.0.1.1\t${fqdn} ${short}"
+    $full_name = "${short}.${raw_domain[0]}"
+    $hosts_line = "127.0.1.1\t${full_name} ${short}"
   } else {
-    $fqdn = $short
     $hosts_line = "127.0.1.1\t${short}"
   }
 
@@ -33,9 +32,10 @@ class hostname::init {
 
   # The first name after the address is the one `hostname -f` reports.
   file_line { 'hostname 127.0.1.1 entry':
-    path  => '/etc/hosts',
-    match => '^127\.0\.1\.1',
-    line  => $hosts_line,
+    path     => '/etc/hosts',
+    match    => '^127\.0\.1\.1',
+    line     => $hosts_line,
+    multiple => true,
   }
 
   # cloud-init images reset the hostname at boot unless told to keep it.

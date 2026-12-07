@@ -29,7 +29,7 @@ You have been deployed to investigate the attack and restore hospital operations
 
 **Operational Files**: Ghost's files on the server should reveal the full scope of the infiltration and the evidence that leads to the insider.
 
-**Database Backup**: The server contains encrypted patient database backups and the restore catalogue. Finding them opens the path to Ghost's operational logs and clears Gary Whitlock.
+**Backup catalogue**: the server's public notice indexes the snapshots. Ghost's own files, under /root, clear Gary Whitlock and name who sold Ghost the way in.
 
 ## Technical Challenge Path
 
@@ -139,9 +139,6 @@ Ghost doesn't know you're coming. Make it count.
           <value>gary</value>
         </input>
         <input into="password">
-          <!-- In-game hint set (Gary's sticky note / HaX): the player is told
-               "Hospital1987" is the backup-server SSH password. Keep this literal
-               so the in-game clue resolves in Hacktivity. -->
           <value>Hospital1987</value>
         </input>
         <input into="super_user">
@@ -149,29 +146,49 @@ Ghost doesn't know you're coming. Make it count.
         </input>
         <input into="leaked_filenames">
           <value>vulnerability_warnings/proftpd_warning_email</value>
+          <value>hospital_docs/admin_crib_sheet</value>
           <value>hospital_docs/backup_procedures</value>
         </input>
         <input into="strings_to_leak">
-          <!-- Vulnerability warning email proves Gary warned management -->
-          <value>From: Gary Whitlock (IT Systems)
+          <!-- Gary's warning email to the CTO (matches the game copy) -->
+          <encoder module_path="modules/encoders/selector/concatenate">
+            <input into="strings_to_encode">
+              <value>From: Gary Whitlock (IT Systems)
 To: Dr. Sarah Kim (CTO)
 CC: Board Secretariat
 Date: 8 November
-Subject: URGENT -- ProFTPD 1.3.3c backdoor on backup server
+Subject: URGENT -- backdoor in the backup appliance (ProFTPD 1.3.3c)
 
 Dr Kim,
 
-Seventh time of asking. The backup server is still running ProFTPD 1.3.3c -- the trojaned source release from 2010. That build carries a backdoor in its own source code, which gives an attacker remote code execution with no credentials at all. A clean version has been available since 2010.
+Seventh time of asking. Our backup server is a vendor appliance. Its file-transfer service is the vendor's own build of ProFTPD 1.3.3c, made from the trojaned 2010 release, which carries a backdoor: remote code execution with no credentials at all.
+
+I cannot patch it. The vendor ended support in 2019, and every clinical system's backup agent only talks to that build.
+
+I have done what costs nothing. It is firewalled from the internet and only our own systems can reach it. That stops outsiders. It does nothing against anyone who gets a device onto our internal network.
 
 This box holds every clinical backup we have. If it goes, the wards go with it.
 
-I have costed the remediation at £85,000. That is the whole ask. I am not asking for a project, I am asking for a server that is not fourteen years out of date.
+The fix is to replace it. Costed at £85,000: new backup server and storage £52,000, licences £14,000, migrating and verifying the backups £19,000. That is the whole ask.
 
 Please put this in front of the board as CRITICAL and not as an IT wish-list item.
 
 Gary</value>
+            </input>
+          </encoder>
 
-          <!-- Backup procedures document with flag -->
+          <!-- Gary's crib sheet (matches the game copy; holds no credential) -->
+          <encoder module_path="modules/encoders/selector/concatenate">
+            <input into="strings_to_encode">
+              <value>ST. CATHERINE'S IT // BACKUP ADMIN CRIB SHEET (G. Whitlock)
+
+- Admin login is my account, gary, with the password the vendor set at install. Four of us use it.
+- Restores: use the Hospital Recovery Console in the server room. It wants a verified restore point first.
+- File-transfer service on this box: known backdoor, no fix from the vendor (support ended 2019). Replacement costed and deferred. See my emails.</value>
+            </input>
+          </encoder>
+
+          <!-- Backup procedures document with flag 1 -->
           <encoder module_path="modules/encoders/selector/concatenate">
             <input into="strings_to_encode">
               <value>ST. CATHERINE'S HOSPITAL - BACKUP AND RECOVERY PROCEDURES
@@ -182,23 +199,17 @@ Access: 4-digit PIN
 PIN: the hospital's founding year -- never changed, flagged at three audits
 Holder of record: IT Director
 
-ONLINE RECOVERY KEYS
-Location: /var/backups/hospital_db/
-Encryption: AES-256
-Access: Root user only
-
 RESTORE CATALOGUE
-Location: /var/backups/hospital_db/
+Location: index published read-only on this box's FTP service
 Purpose: identifies the last clean snapshot. The recovery console will not
 restore anything without it -- it cannot tell a clean snapshot from a poisoned one.
 
 RECOVERY PROCEDURE:
 1. Retrieve the offline keys from the escrow safe
-2. Combine with the online recovery keys from this server
-3. Confirm the clean snapshot against the restore catalogue
-4. Decrypt and restore patient databases to production
+2. Confirm the clean snapshot against the restore catalogue
+3. Decrypt and restore patient databases to production
 
-NOTE: both key sets and the catalogue are required for a full recovery.
+NOTE: the offline keys and the catalogue are both required.
 Gary Whitlock documented this procedure after management declined a
 proper off-site backup.
 
@@ -233,12 +244,37 @@ For investigation of suspected intrusion, check:
         <value>true</value>
       </input>
     </utility>
+
+    <utility module_path=".*/after_login_message">
+      <input into="strings_to_leak">
+        <value>St. Catherine's backup appliance (vendor image). Backup service: vendor ProFTPD build. Vendor support ended 2019. Authorised IT staff only.</value>
+      </input>
+    </utility>
     <utility module_path=".*/handy_cli_tools"/>
 
     <vulnerability module_path="vulnerabilities/unix/ftp/proftpd_133c_backdoor">
+      <input into="server_name">
+        <value>backup01.stcatherines.local</value>
+      </input>
+      <input into="welcome_msg">
+        <value>St. Catherine's backup server. Authorised IT staff only.</value>
+      </input>
+
+      <!-- Post-exploitation (root): Ghost's folder. Filenames pair in order with the
+           strings_to_leak entries below (log, encoded log, invoice). No bare <value>
+           may sit directly in either strings_to_leak input: bare values are placed
+           ahead of generated ones and would break the pairing and the flag order. -->
+      <input into="leaked_filenames">
+        <value>.ghost_ops/equipment_deployment_log</value>
+        <value>.ghost_ops/operational_log</value>
+        <value>.ghost_ops/zds_invoice</value>
+      </input>
+
+      <!-- Flag 2: Ghost's equipment deployment log (unpaid inside contact, PIN cracker in the sealed case, ransom amount) -->
       <input into="strings_to_leak">
-        <!-- Post-exploitation (root): Ghost's equipment deployment log (unpaid inside contact, PIN cracker in the sealed case, ransom amount) -->
-        <value>OPERATION RANSOMED TRUST - EQUIPMENT DEPLOYMENT LOG
+        <encoder module_path="modules/encoders/selector/concatenate">
+          <input into="strings_to_encode">
+            <value>OPERATION RANSOMED TRUST - EQUIPMENT DEPLOYMENT LOG
 ====================================================
 
 INFILTRATION TIMELINE:
@@ -295,35 +331,49 @@ OPERATIONAL SECURITY:
 - If the contact is compromised: DENY ALL KNOWLEDGE
 
 -- Ghost, Ransomware Incorporated</value>
-        <generator type="flag_generator"/>
+            <generator type="flag_generator"/>
+          </input>
+        </encoder>
       </input>
+
+      <!-- Flag 3: pre-exploitation, anonymous FTP notice indexing the snapshots -->
       <input into="strings_to_pre_leak">
-        <!-- Pre-exploitation via FTP anonymous: Database backup location hint -->
-        <value>ST. CATHERINE'S HOSPITAL - BACKUP SERVER
+        <encoder module_path="modules/encoders/selector/concatenate">
+          <input into="strings_to_encode">
+            <value>ST. CATHERINE'S HOSPITAL - BACKUP SERVER
 =========================================
 
 FTP Service: ProFTPD 1.3.3c
 Status: ACTIVE
 Anonymous Access: READ-ONLY
 
-Available Backups:
-- /backups/public/system_configs/ (public)
-- /backups/public/application_logs/ (public)
+SNAPSHOT CATALOGUE (index only; images on the backup store)
+- Tue 23:00 nightly full
+- Wed 23:00 nightly full
+- Thu 23:00 nightly full
+- Fri 01:00 incremental
 
 RESTRICTED AREAS (requires authentication):
-- /var/backups/hospital_db/ (encrypted patient data)
-- /root/.ghost_ops/ (UNAUTHORIZED - investigate if found)
+- Snapshot store: restricted, backup service only
+- Unknown directory /root/.ghost_ops found at last check. Not ours. Reported 3 Nov. -- G.W.
 
 For authorized access, contact: Gary Whitlock (gwhitlock@stcatherines.hospital)
 
 System Administrator: Gary Whitlock
 Last Security Audit: OVERDUE (6 months)
 Known Vulnerabilities: UNPATCHED (management decision)</value>
-        <generator type="flag_generator"/>
+            <generator type="flag_generator"/>
+          </input>
+        </encoder>
+      </input>
 
+      <!-- Flag 4: Ghost's operational log, encoded (the lockbox code); then Zero Day's invoice -->
+      <input into="strings_to_leak">
         <encoder type="^(ascii|alpha)_reversible$" difficulty="low">
           <input into="strings_to_encode">
-            <value>OPERATION RANSOMED TRUST - GHOST'S OPERATIONAL LOG (ENCODED)
+            <encoder module_path="modules/encoders/selector/concatenate">
+              <input into="strings_to_encode">
+                <value>OPERATION RANSOMED TRUST - GHOST'S OPERATIONAL LOG
 ===================================
 
 WINDOW CONFIRMATION:
@@ -339,21 +389,56 @@ round -- a grievance, not a wage. No money has changed hands. If anyone ever
 traces the badge, let them: SC-4471 leads to a post, not to a payroll.
 
 KEY MATERIAL:
-Ghost's session keys and the restore-catalogue override are staged in the
-cache in the server-room rack, behind the sealed case. Recover them before
-the recovery console is touched.
+Ghost's session keys are in the steel lockbox in the server-room rack, behind
+the sealed case. Its keypad takes the code at the foot of this log.
+
+CONTINGENCY:
+If anyone opens the lockbox, take a Ward 3 pump through the bridge and give
+them something else to run to.
 
 STANDING ORDERS:
 - Eyes on the ground. Report any investigation.
 - Do not interfere with the ransom process.
 - Hold the line. Deny everything.
 
--- Ghost, Ransomware Incorporated</value>
-            <generator type="flag_generator"/>
+-- Ghost, Ransomware Incorporated
+
+LOCKBOX CODE:</value>
+                <generator type="flag_generator"/>
+              </input>
+            </encoder>
+          </input>
+        </encoder>
+        <encoder module_path="modules/encoders/selector/concatenate">
+          <input into="strings_to_encode">
+            <value>ZERO DAY SYNDICATE - INVOICE #ZDS-2024-0847
+
+CLIENT: Ransomware Incorporated (Ghost)
+PROJECT: Healthcare Sector Exploit Package
+TARGET: St. Catherine's Regional Medical
+
+DELIVERABLES:
+- ProFTPD 1.3.3c Backdoor Exploit: $25,000
+- Reconnaissance (214 hospitals): $15,000
+- Target Selection Consultation: $10,000
+- Deployment Guide: $5,000
+
+TOTAL: $55,000
+
+ARCHITECT APPROVAL: CONFIRMED</value>
           </input>
         </encoder>
       </input>
     </vulnerability>
+
+    <utility module_path=".*/system/hostname">
+      <input into="hostname">
+        <value>backup01</value>
+      </input>
+      <input into="domain">
+        <value>stcatherines.local</value>
+      </input>
+    </utility>
 
     <vulnerability module_path=".*/ssh_root_login">
       <input into="root_password">

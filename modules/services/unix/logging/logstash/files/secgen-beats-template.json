@@ -1,0 +1,29 @@
+{
+  "index_patterns": ["auditbeat-*", "filebeat-*"],
+  "order": 1,
+  "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+  },
+  "mappings": {
+    "properties": {
+      "source": {
+        "properties": {
+          "ip": { "type": "ip", "ignore_malformed": true },
+          "port": { "type": "long", "ignore_malformed": true }
+        }
+      },
+      "destination": {
+        "properties": {
+          "ip": { "type": "ip", "ignore_malformed": true },
+          "port": { "type": "long", "ignore_malformed": true }
+        }
+      },
+      "client": {
+        "properties": {
+          "ip": { "type": "ip", "ignore_malformed": true }
+        }
+      }
+    }
+  }
+}

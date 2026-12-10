@@ -1,0 +1,19 @@
+#!/bin/sh
+# Call the local Elasticsearch API as the elastic superuser (SecGen).
+# Usage: secgen-es-api METHOD PATH [BODY_FILE]
+# The password is read from /root/es-passwords.txt and passed to curl in a
+# temporary config file, so it never appears on a command line.
+set -e
+[ $# -ge 2 ] || { echo "usage: $0 METHOD PATH [BODY_FILE]" >&2; exit 2; }
+pw=$(awk '$1=="PASSWORD" && $2=="elastic" {print $4}' /root/es-passwords.txt)
+[ -n "$pw" ] || { echo "$0: no elastic password in /root/es-passwords.txt" >&2; exit 1; }
+cfg=$(mktemp)
+trap 'rm -f "$cfg"' EXIT
+printf 'user = "elastic:%s"\n' "$pw" > "$cfg"
+method=$1; path=$2
+if [ -n "$3" ]; then
+  curl -sS --fail --cacert /etc/elasticsearch/certs/ca/ca.crt -K "$cfg" -H 'Content-Type: application/json' -X "$method" "https://127.0.0.1:<%= @elasticsearch_port %>$path" --data-binary "@$3"
+else
+  curl -sS --fail --cacert /etc/elasticsearch/certs/ca/ca.crt -K "$cfg" -H 'Content-Type: application/json' -X "$method" "https://127.0.0.1:<%= @elasticsearch_port %>$path"
+fi
+echo

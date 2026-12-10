@@ -1,0 +1,71 @@
+<?xml version="1.0"?>
+
+<utility xmlns="http://www.github/cliffe/SecGen/utility"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://www.github/cliffe/SecGen/utility">
+  <name>SOAR playbook starter</name>
+  <author>Thomas Shaw</author>
+  <module_license>MIT</module_license>
+  <description>A small security orchestration, automation and response (SOAR) exercise for a Kibana
+    7.10 SIEM. Use it on two systems with the same soar_key. With role "console" (the SIEM server)
+    it gives the first account ~/soar/: playbook.py, a Python 3 starter (standard library only) that
+    reads open detection alerts through the Kibana API, plus threat_intel.csv and the private half of
+    soar_key. The student fills in its TODOs: look each alert's source address up in the threat
+    intelligence list, decide what to do, block malicious addresses on the responder over SSH, then
+    the playbook marks the alert in progress and opens a Kibana case. With role "responder" (the
+    monitored desktop) it adds a "soar" user that accepts soar_key from siem_ip only and may run only
+    iptables as root through sudo. The responder needs an SSH server (hackerbot_client installs one).
+    threat_intel.csv lists the desktop's /24 .200-.209 as malicious and .210-.219 as the authorised
+    vulnerability scanner, matching the hb_siem Hackerbot lab.
+  </description>
+
+  <type>log_tool</type>
+  <type>soar</type>
+  <platform>linux</platform>
+
+  <!-- console: the SIEM server (playbook for accounts[0]); responder: the desktop (soar user) -->
+  <read_fact>role</read_fact>
+  <!-- accounts (JSON, as from the account generator); console: the first gets ~/soar -->
+  <read_fact>accounts</read_fact>
+  <!-- ssh_key_pair JSON ({"private":..., "public":...}); the same datastore on both systems -->
+  <read_fact>soar_key</read_fact>
+  <read_fact>desktop_ip</read_fact>
+  <read_fact>siem_ip</read_fact>
+  <read_fact>kibana_port</read_fact>
+
+  <default_input into="role">
+    <value>console</value>
+  </default_input>
+  <default_input into="accounts">
+    <generator type="account"/>
+  </default_input>
+  <default_input into="soar_key">
+    <generator type="ssh_key_pair"/>
+  </default_input>
+  <default_input into="desktop_ip">
+    <value>127.0.0.1</value>
+  </default_input>
+  <default_input into="siem_ip">
+    <value>127.0.0.1</value>
+  </default_input>
+  <default_input into="kibana_port">
+    <value>5601</value>
+  </default_input>
+
+  <conflict>
+    <module_path>.*bases/debian_(stretch|buster|wheezy)</module_path>
+  </conflict>
+
+  <requires>
+    <type>update</type>
+  </requires>
+
+  <CyBOK KA="SOIM" topic="Execute: Mitigation and Countermeasures">
+    <keyword>SIEM platforms and countermeasures</keyword>
+    <keyword>SOAR</keyword>
+  </CyBOK>
+  <CyBOK KA="SOIM" topic="Plan: Security Information and Event Management">
+    <keyword>alert correlation</keyword>
+  </CyBOK>
+
+</utility>

@@ -1,0 +1,28 @@
+<?xml version="1.0"?>
+<utility xmlns="http://www.github/cliffe/SecGen/utility"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://www.github/cliffe/SecGen/utility">
+  <name>Hostname</name>
+  <author>Z. Cliffe Schreuders</author>
+  <module_license>Apache v2</module_license>
+  <description>Sets the system's hostname and, when a domain is given, its fully qualified name: /etc/hostname, the running hostname and the 127.0.1.1 line in /etc/hosts. The base build step names the VM after its system; select this module to give it a name of its own. On a cloud-init image it also sets preserve_hostname so the name survives a reboot.</description>
+
+  <type>system</type>
+  <platform>linux</platform>
+
+  <read_fact>hostname</read_fact>
+  <read_fact>domain</read_fact>
+
+  <default_input into="hostname">
+    <value>secgen</value>
+  </default_input>
+
+  <default_input into="domain">
+    <value/>
+  </default_input>
+
+  <conflict>
+    <!-- both manage /etc/hosts; combining them would fight over the 127.0.1.1 line -->
+    <module_path>.*/system/hosts.*</module_path>
+  </conflict>
+</utility>

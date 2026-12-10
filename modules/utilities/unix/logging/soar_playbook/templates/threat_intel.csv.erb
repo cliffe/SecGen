@@ -1,0 +1,19 @@
+indicator,verdict,source,note
+<%
+  rows = []
+  (200..209).each { |i| rows << ["#{@prefix}.#{i}", 'malicious', 'abuse feed', 'SSH brute force botnet node'] }
+  (210..219).each { |i| rows << ["#{@prefix}.#{i}", 'authorised', 'asset register', 'vulnerability scanner (authorised weekly scans)'] }
+  rows += [
+    ['203.0.113.17', 'malicious', 'abuse feed', 'credential stuffing'],
+    ['203.0.113.88', 'suspicious', 'partner report', 'port scanning, unconfirmed'],
+    ['198.51.100.23', 'suspicious', 'honeypot', 'SSH login attempts seen once'],
+    ['198.51.100.140', 'malicious', 'abuse feed', 'phishing kit host'],
+    ['192.0.2.10', 'authorised', 'asset register', 'backup server'],
+    ['192.0.2.55', 'benign', 'asset register', 'content delivery network'],
+  ]
+  # Interleave, so the list reads like a feed rather than two neat blocks.
+  rows = rows.each_with_index.sort_by { |r, i| [(i * 7) % rows.length, i] }.map(&:first)
+-%>
+<% rows.each do |r| -%>
+<%= r.join(',') %>
+<% end -%>

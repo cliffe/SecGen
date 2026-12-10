@@ -22,6 +22,10 @@ class IceweaselTest < PostProvisionTest
     autostart = self.json_inputs['autostart']&.first
     disable_proxy = self.json_inputs['disable_proxy']&.first
     disable_https_upgrade = self.json_inputs['disable_https_upgrade']&.first
+    # autostart_wait_for_start_page (with a start page) swaps firefox for a wrapper that waits for it
+    wait_for_start_page = self.json_inputs['autostart_wait_for_start_page']&.first == 'true' &&
+                          !(self.json_inputs['start_page'] || []).empty?
+    autostart_exec = wait_for_start_page ? '/usr/local/bin/secgen-firefox-autostart' : '/usr/bin/firefox'
     # same normalisation as templates/user.js.erb
     homepage = (self.json_inputs['start_page'] || []).map do |p|
       p.start_with?('http') || p.start_with?('file://') ? p : "http://#{p}"
@@ -79,13 +83,17 @@ class IceweaselTest < PostProvisionTest
         case autostart
         when 'true'
           test_local_command("#{user}: autostart entry present",
-            "grep -c '^Exec=/usr/bin/firefox$' #{desktop}", '1')
+            "grep -c '^Exec=#{autostart_exec}$' #{desktop}", '1')
           test_local_command("#{user}: autostart entry owned by #{user}",
             "stat -c '%U:%G' #{desktop}", "#{user}:#{user}")
         when 'false'
           test_local_command("#{user}: no autostart entry",
             "test -e #{desktop} && echo present || echo absent", 'absent')
         end
+      end
+      if autostart == 'true' && wait_for_start_page
+        test_local_command('autostart wrapper installed and executable',
+          'test -x /usr/local/bin/secgen-firefox-autostart && echo ok', 'ok')
       end
     end
 

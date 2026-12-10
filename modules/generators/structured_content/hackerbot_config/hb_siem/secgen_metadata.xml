@@ -3,12 +3,18 @@
 <generator xmlns="http://www.github/cliffe/SecGen/generator"
                xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
                xsi:schemaLocation="http://www.github/cliffe/SecGen/generator">
-  <name>Hackerbot config for an integrity detection lab</name>
+  <name>Hackerbot config for a SIEM lab</name>
   <author>Z. Cliffe Schreuders</author>
+  <author>Thomas Shaw</author>
   <module_license>GPLv3</module_license>
-  <description>Generates a config file for a hackerbot for an integrity lab.
-    Topics covered: Detecting changes to resources using backups;
-    File integrity checkers.</description>
+  <description>Generates a config file for a hackerbot for a SIEM lab. The bot runs a staged
+    attack against the student's desktop over SSH (brute force, discovery, sudo escalation,
+    persistence, staging for exfiltration, covering tracks) and asks a question about each stage
+    that is answered from the SIEM. It then checks a brute-force detection rule in Kibana, the same
+    rule tuned to ignore an administrator's typos, and a SOAR playbook that contains an attack.
+    Needs: accounts[1] (the administrator) and accounts[2] (the victim, with a weak password) on the
+    desktop; sudo_program allowed to the victim through sudo; hackerbot_client on the desktop and
+    on the SIEM server (with the secgen-es-api helper, from the elasticsearch module with security on).</description>
 
   <type>hackerbot_config</type>
   <platform>linux</platform>
@@ -16,8 +22,9 @@
   <read_fact>accounts</read_fact>
   <read_fact>flags</read_fact>
   <read_fact>root_password</read_fact>
-
-  <!--TODO: require input, such as accounts, or fail?-->
+  <read_fact>desktop_ip</read_fact>
+  <read_fact>siem_ip</read_fact>
+  <read_fact>sudo_program</read_fact>
 
   <default_input into="accounts">
     <generator type="account">
@@ -25,15 +32,47 @@
         <value>vagrant</value>
       </input>
     </generator>
+    <generator type="account">
+      <input into="username">
+        <value>sysadmin</value>
+      </input>
+    </generator>
+    <generator type="account">
+      <input into="username">
+        <value>victim</value>
+      </input>
+      <input into="password">
+        <value>letmein</value>
+      </input>
+    </generator>
   </default_input>
 
   <default_input into="flags">
+    <generator type="flag_generator"/>
+    <generator type="flag_generator"/>
+    <generator type="flag_generator"/>
+    <generator type="flag_generator"/>
+    <generator type="flag_generator"/>
+    <generator type="flag_generator"/>
+    <generator type="flag_generator"/>
     <generator type="flag_generator"/>
     <generator type="flag_generator"/>
   </default_input>
 
   <default_input into="root_password">
     <value>puppet</value>
+  </default_input>
+
+  <default_input into="desktop_ip">
+    <value>172.16.0.3</value>
+  </default_input>
+
+  <default_input into="siem_ip">
+    <value>172.16.0.2</value>
+  </default_input>
+
+  <default_input into="sudo_program">
+    <value>/usr/bin/find</value>
   </default_input>
 
   <output_type>hackerbot</output_type>

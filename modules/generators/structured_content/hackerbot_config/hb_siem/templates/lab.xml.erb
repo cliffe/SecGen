@@ -1,40 +1,123 @@
 <%
   require 'json'
   require 'securerandom'
-  require 'digest/sha1'
-  require 'fileutils'
   require 'erb'
+  require 'zlib'
+  require 'base64'
 
-  if self.accounts.empty?
-    abort('Sorry, you need to provide an account')
+  if self.accounts.size < 3
+    abort('hb_siem: needs three accounts: the student, an administrator, and the victim (weak password)')
   end
 
-  $first_account = JSON.parse(self.accounts.first)
-  $second_account = JSON.parse(self.accounts[1])
+  $main_user = JSON.parse(self.accounts[0])['username'].to_s
+  admin = JSON.parse(self.accounts[1])
+  victim = JSON.parse(self.accounts[2])
+  $admin_user = admin['username'].to_s
+  $victim_user = victim['username'].to_s
+  $victim_password = victim['password'].to_s
 
-  $files = []
-  $log_files = []
-  if $first_account.key?("leaked_filenames") &&  $first_account['leaked_filenames'].size > 0
-    $files = $first_account['leaked_filenames']
-    $log_files = $first_account['leaked_filenames'].grep(/log/)
+  $desktop_ip = (self.desktop_ip.first || '172.16.0.3').to_s
+  $siem_ip = (self.siem_ip.first || '172.16.0.2').to_s
+  $sudo_program = (self.sudo_program.first || '/usr/bin/find').to_s
+  $sudo_name = File.basename($sudo_program)
+  unless %w(find awk perl env tar python3).include?($sudo_name)
+    abort("hb_siem: sudo_program #{$sudo_program} is not one the attack knows how to abuse")
   end
 
-  if $files.empty?
-    $files = ['myfile', 'afile', 'filee', 'thefile']
+  # Attack addresses: extra addresses the bot adds to its own interface. Assumes a /24 lab network.
+  #   .100-.149 the kill chain (fixed per build), .150-.199 detection tests (random per run),
+  #   .200-.209 malicious (in the SOAR threat intel list), .210-.219 the authorised scanner.
+  $prefix = $desktop_ip.split('.')[0..2].join('.')
+  $chain_ip = "#{$prefix}.#{rand(100..149)}"
+  $malicious_ips = (200..209).map { |i| "#{$prefix}.#{i}" }
+  $scanner_ip = "#{$prefix}.#{rand(210..219)}"
+
+  common = %w(123456 password 12345678 qwerty 123456789 12345 111111 1234567 dragon iloveyou admin welcome
+              monkey login abc123 starwars 654321 master sunshine princess football shadow superman trustno1
+              passw0rd letmein baseball changeme raspberry dietpi)
+  $wrong_guesses = (common.reject { |p| p.casecmp?($victim_password) }).sample(rand(8..16))
+  $backdoor_user = %w(sysupdate svc-backup ntpsync dbmaint netadmin2 updater wwwadmin support2 monitor1
+                      syslogd2 pkgcache sshd-helper).sample
+  $backdoor_password = SecureRandom.hex(6)
+  $archive = "/tmp/.cache-#{SecureRandom.hex(3)}.tgz"
+  $tamper_tool = (%w(sed perl python3) - [$sudo_name]).sample
+  $admin_typos = Array.new(6) { SecureRandom.hex(4) }
+
+  # Quiz answers (regexes, wrapped by the bot in /^(?:...)$/i).
+  q_ip = Regexp.escape($chain_ip)
+  q_victim = Regexp.escape($victim_user)
+  $answer_1 = "#{q_victim}\\W+#{q_ip}|#{q_ip}\\W+#{q_victim}"
+  $answer_2 = $wrong_guesses.size.to_s
+  # Auditbeat's process.executable shows the resolved program (python3.11, mawk), so accept that too.
+  program_answer = lambda do |name|
+    core = { 'python3' => 'python3(?:\\.\\d+)?', 'awk' => '[mg]?awk' }[name] || Regexp.escape(name)
+    "(?:(?:/usr)?/bin/)?#{core}"
   end
-  if $log_files.empty?
-    $log_files = ['log', 'thelog', 'logs', 'frogonalog']
+  $answer_3 = program_answer.call($sudo_name)
+  $answer_4 = Regexp.escape($backdoor_user)
+  $answer_5 = "(?:/tmp/)?#{Regexp.escape(File.basename($archive))}"
+  $answer_6 = program_answer.call($tamper_tool)
+
+  # The attack driver, rendered with the values above and shipped inside each pre_shell.
+  chain = ERB.new(File.read(self.templates_path + 'siem_chain.py.erb'), eoutvar: '_chain_erbout').result(binding)
+  $install_chain = 'mkdir -p -m 700 /root/siem_chain; echo ' + Base64.strict_encode64(Zlib.gzip(chain)) +
+                   ' | base64 -d | gunzip > /root/siem_chain/chain.py'
+
+  def run_stage(n)
+    "#{$install_chain}; python3 /root/siem_chain/chain.py #{n} 2>&amp;1"
   end
 
-  $main_user = $first_account['username'].to_s
-  $second_user = $second_account['username'].to_s
-  $example_file = "/home/#{$main_user}/#{$files.sample}"
-  $example_dir = "/home/#{$main_user}/personal_secrets/"
+  # For the slow stages (7, 8), run the stage as the attack's get_shell: until the shell at the end answers the
+  # bot's "echo shelltest", the bot posts '...' every 5 seconds, so the student can see it is still working.
+  # The stage's output goes to a file ($O) that post_command prints for the conditions.
+  def run_stage_waiting(n)
+    "#{$install_chain}; O=$(mktemp); export O; python3 /root/siem_chain/chain.py #{n} &lt;/dev/null &gt;$O 2&gt;&amp;1; exec bash"
+  end
 
-  $root_password = self.root_password
+  # Kill-chain stages (1-6) print one tagged line; these handle every tag but success.
+  $chain_problems = <<~XML
+		<condition>
+			<output_matches>\\[need-stage1\\]</output_matches>
+			<message>The attacker has not broken in yet. Go back to the first attack (say 'goto 1') and say 'ready'.</message>
+		</condition>
+		<condition>
+			<output_matches>\\[need-audit\\]</output_matches>
+			<message>Auditbeat on your desktop has no audit rule for execve, so the SIEM will not see which programs the attacker runs. Add the exec rule from the lab sheet, restart auditbeat, then say 'ready'.</message>
+		</condition>
+		<condition>
+			<output_matches>\\[unreachable\\]</output_matches>
+			<message>I could not reach your desktop (#{$desktop_ip}). Is it running?</message>
+		</condition>
+		<condition>
+			<output_matches>\\[login-failed\\]</output_matches>
+			<message>The attacker could not log in to your desktop over SSH. If you blocked them or changed that account, undo it for now (you will get to respond later), then say 'ready'.</message>
+		</condition>
+		<condition>
+			<output_matches>\\[escalation-failed\\]</output_matches>
+			<message>The attacker logged in but could not get root through sudo. If you changed the sudo rules on the desktop, undo it for now, then say 'ready'.</message>
+		</condition>
+		<condition>
+			<output_matches>\\[busy\\]</output_matches>
+			<message>An attack is still running. Wait for it to finish, then say 'ready'.</message>
+		</condition>
+		<else_condition>
+			<message>Something went wrong running the attack. Say 'ready' to try again.</message>
+		</else_condition>
+  XML
+
+  # Detection and SOAR stages (7-9): their own output is shown, so these replies stay short.
+  $check_problems = <<~XML
+		<condition>
+			<output_matches>\\[siem-unreachable\\]|\\[no-signals-index\\]|\\[busy\\]|\\[unreachable\\]</output_matches>
+			<message>Sort that out, then say 'ready'.</message>
+		</condition>
+		<else_condition>
+			<message>Something went wrong running the check. Say 'ready' to try again.</message>
+		</else_condition>
+  XML
+
   $flags = self.flags
-
-  REQUIRED_FLAGS = 2
+  REQUIRED_FLAGS = 9
   while $flags.length < REQUIRED_FLAGS
     $flags << "flag{#{SecureRandom.hex}}"
     Print.err "Warning: Not enough flags provided to hackerbot_config generator, some flags won't be tracked/marked!"
@@ -49,26 +132,23 @@
 <hackerbot
                xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
                xsi:schemaLocation="http://www.github/cliffe/SecGen/hackerbot">
-<!--<hackerbot xmlns="http://www.github/cliffe/SecGen/hackerbotz"-->
 
 	<name>Hackerbot</name>
 
 	<AIML_chatbot_rules>config/AIML</AIML_chatbot_rules>
 
-	<!--Method for gaining shell access, can be overwritten per-attack-->
-	<!--<get_shell>bash</get_shell>-->
-	<get_shell>ssh -i /opt/hackerbot/keys/id_rsa -oStrictHostKeyChecking=no root@{{chat_ip_address}} /bin/bash</get_shell>
+	<!-- Every attack runs locally (pre_shell) and reaches the lab VMs itself, so no shell is opened. -->
+	<get_shell>false</get_shell>
 
 	<messages>
-    <show_attack_numbers />
+		<show_attack_numbers />
 
-		<greeting>Your system is about to be hacked. I'll do what I can hold them off, but you are going to have to work with me to protect yourself. I'll cough up some flags if you work with me.</greeting>
+		<greeting>Someone is about to break into your desktop. Your SIEM sees everything that happens there, so watch it closely: each stage of the attack comes with a question, and later you get to detect and stop them yourself. Flags for each answer.</greeting>
 
 		<!--Must provide alternatives for each message-->
 		<say_ready>Let me know when you are 'ready', if you want to move on to another attack, say 'next', or 'previous' and I'll move things along.</say_ready>
 		<say_ready>When you are ready, simply say 'ready'.</say_ready>
 		<say_ready>'Ready'?</say_ready>
-		<say_ready>Better hurry, the attack is imminent... Let me know when you're 'ready'.</say_ready>
 		<next>Ok, I'll do what I can to move things along...</next>
 		<next>Moving things along to the next attack...</next>
 		<next>Ok, next attack...</next>
@@ -77,17 +157,15 @@
 		<previous>Ok, backing up.</previous>
 		<goto>Ok, skipping it along.</goto>
 		<goto>Let me see what I can do to goto that attack.</goto>
-		<last_attack>That was the last attack for now. You can rest easy, until next time... (End.)</last_attack>
+		<last_attack>That was the last attack. You can rest easy, until next time... (End.)</last_attack>
 		<last_attack>That was the last attack. Game over?</last_attack>
 		<first_attack>You are back to the beginning!</first_attack>
 		<first_attack>This is where it all began.</first_attack>
-		<getting_shell>Ok. Gaining shell access, and running post command...</getting_shell>
-		<getting_shell>Hacking in progress...</getting_shell>
-		<getting_shell>Attack underway...</getting_shell>
 		<getting_shell>Here we go...</getting_shell>
-		<got_shell>We are in to your system.</got_shell>
-		<got_shell>You are pwned.</got_shell>
-		<got_shell>We have shell.</got_shell>
+		<getting_shell>Working on it, this can take a minute...</getting_shell>
+		<getting_shell>Attack underway...</getting_shell>
+		<got_shell>Done.</got_shell>
+		<got_shell>Finished.</got_shell>
 		<repeat>Let me know when you are 'ready', if you want to move on to another attack, say 'next', or 'previous' and I'll move things along.</repeat>
 		<repeat>Say 'ready', 'next', or 'previous'.</repeat>
 
@@ -100,54 +178,204 @@
 		<invalid>That's not possible.</invalid>
 		<non_answer>Wouldn't you like to know.</non_answer>
 
-		<!--can be overwritten per-attack-->
 		<shell_fail_message>Oh no. Failed to get shell... You need to let us in.</shell_fail_message>
 	</messages>
 
-	<tutorial_info>
-		<title>Log management, Security information and event management (SIEM), and Elastic (ELK) Stack lab</title>
-		<tutorial><%= ERB.new(File.read self.templates_path + 'intro.md.erb').result(self.get_binding) %></tutorial>
-		<footer>
-
-<%= File.read self.templates_path + 'resources.md.erb' %>
-
-<%= File.read self.templates_path + 'license.md.erb' %>
-
-Randomised instance generated by [SecGen](http://github.com/cliffe/SecGen) (<%= Time.new.to_s %>)
-		</footer>
-
-		<provide_tutorial>true</provide_tutorial>
-
-	</tutorial_info>
-
-
-
+	<!-- 1: brute force and break in -->
 	<attack>
-		<!-- topic: Detecting changes to resources using backups-->
-		<prompt>An attempt to edit a config file is coming, configure Elastic Stack recursive directory monitoring and let it happen. You will use Elastic Stack logs to track down the file that changed.</prompt>
-		<post_command>changedf=`find /etc/ -type f -name '*.sh' | sort -R | head -n 1`; echo '# <%= $flags.pop %>' >> $changedf; echo $changedf</post_command>
+		<prompt>An attacker is about to guess their way into an account on your desktop over SSH. Make sure your SIEM records which programs run on the desktop (the lab sheet's exec audit rule), then say 'ready' and watch the logs arrive.</prompt>
+		<pre_shell><%= run_stage(1) %></pre_shell>
+		<get_shell>false</get_shell>
 		<suppress_command_output_feedback />
 		<condition>
-			<output_matches>/etc/</output_matches>
-			<message>A flag has been inserted into a random file in /etc/. Find the flag by using Kibana. Get to work!</message>
+			<output_matches>\[stage-done\]</output_matches>
+			<message>After a run of wrong guesses, the attacker is in. Use the SIEM to find out who and where from.</message>
 			<trigger_quiz />
 		</condition>
-		<condition>
-			<output_matches>Permission denied|Operation not permitted|Read-only</output_matches>
-			<message>:( You stopped the attack, rather than monitor for changes... We are trying to write to /etc/</message>
-		</condition>
-		<else_condition>
-			<message>:( Something was not right... We are trying to write to /etc/</message>
-		</else_condition>
-
+<%= $chain_problems -%>
 		<quiz>
-			<question>Find the flag in /etc/. For a second flag, what file was the flag stored in?</question>
-			<answer>{{post_command_output}}</answer>
+			<question>Which account on your desktop did the attacker break into, and from which IP address? Give the username and the IP address, separated by a space.</question>
+			<answer><%= $answer_1 %></answer>
 			<correct_answer_response>:) <%= $flags.pop %></correct_answer_response>
 			<trigger_next_attack />
 		</quiz>
 	</attack>
 
+	<!-- 2: discovery -->
+	<attack>
+		<prompt>The attacker logs back in to look around: who they are, what the machine is, and what they may run with sudo. While they do, look back at how they got in. Say 'ready'.</prompt>
+		<pre_shell><%= run_stage(2) %></pre_shell>
+		<get_shell>false</get_shell>
+		<suppress_command_output_feedback />
+		<condition>
+			<output_matches>\[stage-done\]</output_matches>
+			<message>The attacker has had a look around.</message>
+			<trigger_quiz />
+		</condition>
+<%= $chain_problems -%>
+		<quiz>
+			<question>In the brute force, how many wrong passwords did the attacker try before getting in? Answer with a number. Count password attempts, not log events.</question>
+			<answer><%= $answer_2 %></answer>
+			<correct_answer_response>:) <%= $flags.pop %></correct_answer_response>
+			<trigger_next_attack />
+		</quiz>
+	</attack>
 
+	<!-- 3: privilege escalation through a sudo rule -->
+	<attack>
+		<prompt>The account the attacker took over may run one program as root with sudo. That is all they need. Say 'ready'.</prompt>
+		<pre_shell><%= run_stage(3) %></pre_shell>
+		<get_shell>false</get_shell>
+		<suppress_command_output_feedback />
+		<condition>
+			<output_matches>\[stage-done\]</output_matches>
+			<message>The attacker ran commands as root.</message>
+			<trigger_quiz />
+		</condition>
+<%= $chain_problems -%>
+		<quiz>
+			<question>Which program did the attacker run through sudo to get their commands run as root? (The program, not sudo itself.)</question>
+			<answer><%= $answer_3 %></answer>
+			<correct_answer_response>:) <%= $flags.pop %></correct_answer_response>
+			<trigger_next_attack />
+		</quiz>
+	</attack>
+
+	<!-- 4: persistence -->
+	<attack>
+		<prompt>With root, the attacker makes sure they can come back even if the stolen password is changed. Say 'ready'.</prompt>
+		<pre_shell><%= run_stage(4) %></pre_shell>
+		<get_shell>false</get_shell>
+		<suppress_command_output_feedback />
+		<condition>
+			<output_matches>\[stage-done\]</output_matches>
+			<message>The attacker has a way back in.</message>
+			<trigger_quiz />
+		</condition>
+<%= $chain_problems -%>
+		<quiz>
+			<question>What is the name of the account the attacker created?</question>
+			<answer><%= $answer_4 %></answer>
+			<correct_answer_response>:) <%= $flags.pop %></correct_answer_response>
+			<trigger_next_attack />
+		</quiz>
+	</attack>
+
+	<!-- 5: staging for exfiltration -->
+	<attack>
+		<prompt>The attacker packs up some files to take away, then deletes the archive from the disk. Say 'ready'.</prompt>
+		<pre_shell><%= run_stage(5) %></pre_shell>
+		<get_shell>false</get_shell>
+		<suppress_command_output_feedback />
+		<condition>
+			<output_matches>\[stage-done\]</output_matches>
+			<message>The files are gone, and so is the archive they were packed into.</message>
+			<trigger_quiz />
+		</condition>
+<%= $chain_problems -%>
+		<quiz>
+			<question>The attacker packed files into an archive and then deleted it. What was the archive called?</question>
+			<answer><%= $answer_5 %></answer>
+			<correct_answer_response>:) <%= $flags.pop %></correct_answer_response>
+			<trigger_next_attack />
+		</quiz>
+	</attack>
+
+	<!-- 6: covering tracks -->
+	<attack>
+		<prompt>Finally the attacker covers their tracks on the desktop. Before you say 'ready', grep /var/log/auth.log on the desktop for the attacker's IP address, so you can compare afterwards.</prompt>
+		<pre_shell><%= run_stage(6) %></pre_shell>
+		<get_shell>false</get_shell>
+		<suppress_command_output_feedback />
+		<condition>
+			<output_matches>\[stage-done\]</output_matches>
+			<message>Done. Grep auth.log on the desktop again, then compare it with what the SIEM still holds.</message>
+			<trigger_quiz />
+		</condition>
+<%= $chain_problems -%>
+		<quiz>
+			<question>The attacker removed their lines from /var/log/auth.log on your desktop. Which program did they use to filter the log?</question>
+			<answer><%= $answer_6 %></answer>
+			<correct_answer_response>:) <%= $flags.pop %></correct_answer_response>
+			<trigger_next_attack />
+		</quiz>
+	</attack>
+
+	<!-- 7: detection rule -->
+	<attack>
+		<prompt>Answering questions after the event is too slow. In Kibana's Security app, create a detection rule that raises an alert when one IP address fails to log in over SSH 5 or more times. Then say 'ready': I will launch a brute force from a new address, and when you say 'ready' again I will check the SIEM for your alert. If there is none, I launch a fresh one.</prompt>
+		<get_shell><%= run_stage_waiting(7) %></get_shell>
+		<post_command>cat "$O"; rm -f "$O"</post_command>
+		<shell_fail_message>The check did not finish in time. Say 'ready' to try again.</shell_fail_message>
+		<condition>
+			<output_matches>\[launched\]</output_matches>
+			<message>Say 'ready' again once your rule has had time to run.</message>
+		</condition>
+		<condition>
+			<output_matches>\[detected\]</output_matches>
+			<message>:) Caught. <%= $flags.pop %></message>
+			<trigger_next_attack />
+		</condition>
+		<condition>
+			<output_matches>\[relaunched\]</output_matches>
+			<message>Not yet. The check can take over a minute, so wait for my reply before you say 'ready' again.</message>
+		</condition>
+<%= $check_problems -%>
+	</attack>
+
+	<!-- 8: tune out a false positive -->
+	<attack>
+		<prompt>An administrator who looks after your desktop often mistypes their password when logging in to it over SSH, and your rule will alert on it. Tune the rule so it ignores the administrator's typos but still catches attackers. Say 'ready' to run both; say 'ready' again a minute or two later and I will check which ones your rule alerted on.</prompt>
+		<get_shell><%= run_stage_waiting(8) %></get_shell>
+		<post_command>cat "$O"; rm -f "$O"</post_command>
+		<shell_fail_message>The check did not finish in time. Say 'ready' to try again.</shell_fail_message>
+		<condition>
+			<output_matches>\[launched\]</output_matches>
+			<message>Say 'ready' again once your rule has had time to run.</message>
+		</condition>
+		<condition>
+			<output_matches>\[tuned\]</output_matches>
+			<message>:) A true positive and no false positive. <%= $flags.pop %></message>
+			<trigger_next_attack />
+		</condition>
+		<condition>
+			<output_matches>\[false-positive\]</output_matches>
+			<message>That is a false positive.</message>
+		</condition>
+		<condition>
+			<output_matches>\[missed\]</output_matches>
+			<message>That is a false negative. The next 'ready' runs both again.</message>
+		</condition>
+		<condition>
+			<output_matches>\[waiting\]</output_matches>
+			<message>Not yet.</message>
+		</condition>
+		<condition>
+			<output_matches>\[expired\]</output_matches>
+			<message>The next 'ready' launches a fresh attack.</message>
+		</condition>
+<%= $check_problems -%>
+	</attack>
+
+	<!-- 9: SOAR playbook -->
+	<attack>
+		<prompt>Detection is no use if nobody responds in time. On the siem_management VM, finish the playbook in ~/soar/ (the lab sheet explains each TODO) so that, for each open alert, it looks the source address up in the threat intelligence list, blocks malicious addresses on your desktop, leaves the authorised scanner alone, marks the alert as in progress and opens a case. Say 'ready' and I will launch two brute forces; run your playbook, then say 'ready' again.</prompt>
+		<pre_shell><%= run_stage(9) %></pre_shell>
+		<get_shell>false</get_shell>
+		<condition>
+			<output_matches>\[launched\]</output_matches>
+			<message>Run your playbook, then say 'ready'.</message>
+		</condition>
+		<condition>
+			<output_matches>\[contained\]</output_matches>
+			<message>:) Contained, recorded, and the scanner still works. <%= $flags.pop %></message>
+			<trigger_next_attack />
+		</condition>
+		<condition>
+			<output_matches>\[incomplete\]|\[no-signal\]</output_matches>
+			<message>Say 'ready' when you have fixed that.</message>
+		</condition>
+<%= $check_problems -%>
+	</attack>
 
 </hackerbot>

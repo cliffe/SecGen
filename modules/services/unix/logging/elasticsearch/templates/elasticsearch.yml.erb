@@ -4,5 +4,16 @@ node.name: <%= @node_name %>
 node.master: true
 path.data: "<%= @data_path%>"
 path.logs: "<%= @log_path %>"
+<% if @enable_security -%>
+# One node: single-node discovery, so the basic licence needs no transport TLS
+discovery.type: single-node
+xpack.security.enabled: true
+xpack.security.authc.api_key.enabled: true
+xpack.security.http.ssl.enabled: true
+xpack.security.http.ssl.key: /etc/elasticsearch/certs/node/node.key
+xpack.security.http.ssl.certificate: /etc/elasticsearch/certs/node/node.crt
+xpack.security.http.ssl.certificate_authorities: ["/etc/elasticsearch/certs/ca/ca.crt"]
+<% else -%>
 discovery.seed_hosts: ["127.0.0.1"]
 cluster.initial_master_nodes: ["<%= @node_name %>"]
+<% end -%>

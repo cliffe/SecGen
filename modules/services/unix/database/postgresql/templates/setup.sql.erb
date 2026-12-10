@@ -1,3 +1,4 @@
+SET password_encryption = '<%= @pw_encryption %>';
 DO $do$
 BEGIN
   IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = $secgen$<%= @username %>$secgen$) THEN

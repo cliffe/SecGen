@@ -1,0 +1,16 @@
+#!/bin/sh
+# SecGen iceweasel autostart: wait (up to 5 minutes) until the start page
+# answers, then open Firefox. A slow service such as Kibana answers 503 or not
+# at all for a few minutes after boot, and Firefox would show an error page.
+url='<%= @wait_url %>'
+i=0
+while [ $i -lt 60 ]; do
+  code=$(curl -s -o /dev/null --max-time 3 -w '%{http_code}' "$url")
+  case "$code" in
+    000|502|503|504) ;;
+    *) break ;;
+  esac
+  i=$((i + 1))
+  sleep 5
+done
+exec /usr/bin/firefox "$@"

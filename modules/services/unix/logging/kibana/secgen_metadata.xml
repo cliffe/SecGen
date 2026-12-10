@@ -16,6 +16,9 @@
   <read_fact>kibana_port</read_fact>
   <read_fact>elasticsearch_ip</read_fact>
   <read_fact>elasticsearch_port</read_fact>
+  <!-- true: connect to Elasticsearch over HTTPS with generated credentials; needs the
+       elasticsearch module with enable_security on the same system -->
+  <read_fact>enable_security</read_fact>
 
   <default_input into="kibana_ip">
     <value>localhost</value>
@@ -31,6 +34,10 @@
 
   <default_input into="elasticsearch_port">
     <value>9200</value>
+  </default_input>
+
+  <default_input into="enable_security">
+    <value>false</value>
   </default_input>
 
   <requires>

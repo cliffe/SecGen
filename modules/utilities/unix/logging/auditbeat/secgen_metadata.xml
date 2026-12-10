@@ -14,6 +14,8 @@
 
   <read_fact>logstash_ip</read_fact>
   <read_fact>logstash_port</read_fact>
+  <!-- directories watched (recursively) by the file_integrity module; none: module off -->
+  <read_fact>file_integrity_paths</read_fact>
 
   <default_input into="logstash_ip">
     <value>localhost</value>
@@ -21,6 +23,10 @@
 
   <default_input into="logstash_port">
     <value>5044</value>
+  </default_input>
+
+  <default_input into="file_integrity_paths">
+    <value></value>
   </default_input>
 
   <requires>

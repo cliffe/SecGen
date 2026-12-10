@@ -468,10 +468,15 @@ end
             mask = m.received_inputs['subnet_mask']&.first.to_s
             mask = '255.255.255.0' if mask.empty?
             "#{IPAddr.new("#{ip}/#{mask}")}/#{IPAddr.new(mask).to_i.to_s(2).count('1')}"
+          end.compact.uniq.join(' ')
+          # the system's own (static) addresses on those networks, e.g. "10.229.0.2"
+          lab_ips = system.module_selections.select { |m| m.module_type == 'network' && m != internal_network }.map do |m|
+            lookup_network_ip(m)
           end.compact.uniq.join(' ') -%>
-        # the system has an internal_network module: "dhcp" or its static IP, and its lab networks
+        # the system has an internal_network module: "dhcp" or its static IP, and its lab networks and addresses
         "secgen_internal_network" => '<%= internal_ip.empty? ? 'dhcp' : internal_ip %>',
         "secgen_lab_networks" => '<%= lab_networks %>',
+        "secgen_lab_ips" => '<%= lab_ips %>',
 <%      end -%>
 <%      if selected_module.attributes['type'].to_a.include?('llm_api_key') -%>
         # from secgen.rb --llm-api-key (via the environment, so the key is never written here)

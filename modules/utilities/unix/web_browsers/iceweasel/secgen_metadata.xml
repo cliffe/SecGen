@@ -19,6 +19,8 @@
   <read_fact>start_page</read_fact>
   <read_fact>disable_proxy</read_fact>
   <read_fact>disable_https_upgrade</read_fact>
+  <!-- true: autostart waits (up to 5 min) for the first start page to answer before opening Firefox -->
+  <read_fact>autostart_wait_for_start_page</read_fact>
 
   <default_input into="autostart">
     <value>true</value>
@@ -33,6 +35,10 @@
   </default_input>
 
   <default_input into="disable_https_upgrade">
+    <value>false</value>
+  </default_input>
+
+  <default_input into="autostart_wait_for_start_page">
     <value>false</value>
   </default_input>
 

@@ -100,15 +100,20 @@ attacker, gives the known `kali/kali` login, and installs the usual tools.
     <network_ip system="target"/>
   </input>
 
+  <!-- the known kali/kali login, defined once and shared, not repeated inline -->
+  <input into_datastore="attacker_account">
+    <value>{"username":"kali","password":"kali","super_user":"true","strings_to_leak":[],"leaked_filenames":[]}</value>
+  </input>
+
   <utility module_path=".*/parameterised_accounts">
     <input into="accounts">
-      <value>{"username":"kali","password":"kali","super_user":"true","strings_to_leak":[],"leaked_filenames":[]}</value>
+      <datastore>attacker_account</datastore>
     </input>
   </utility>
 
   <utility module_path=".*/iceweasel">
     <input into="accounts">
-      <value>{"username":"kali","password":"kali","super_user":"true","strings_to_leak":[],"leaked_filenames":[]}</value>
+      <datastore>attacker_account</datastore>
     </input>
     <input into="autostart">
       <value>false</value>
@@ -142,6 +147,10 @@ Notes:
   subnet. Do not set `vlan` on a hack box.
 - Put the attacker first. Every Kali + target box except `rand_webapp_adv`
   does, and it keeps index 0 = attacker, 1 = target.
+- **Define the Kali login once.** It feeds both `parameterised_accounts` and
+  `iceweasel`; put it in an `attacker_account` datastore and read it into each
+  with `<datastore>attacker_account</datastore>`, as above. Repeated inline JSON
+  drifts out of sync; one datastore stays one value.
 
 ## The target system
 
@@ -206,8 +215,17 @@ When the chain crosses into a real user account (`such_a_git`):
    (`strings_to_leak`/`strings_to_pre_leak`), so the only way to learn the
    password is the step before.
 4. Make the password resist guessing over SSH if the user should not be able to
-   skip step 1: a `strong_password_generator`, or a `random_sanitised_word` long
-   enough not to be in `rockyou`.
+   skip step 1: a `medium_password_generator` (a word plus digits) cracks
+   offline from a captured hash in seconds yet is not in a short online-guessing
+   list, which is exactly what a crack-then-reuse pivot wants. Use
+   `strong_password_generator` only when the password must never be recovered.
+
+When the pivot is a database **hash dump** (`postgres_hashdump` and the like),
+the dumped rows carry each account's *name* next to its hash, so the username is
+already discoverable at that step — the student needs it both to salt the crack
+(e.g. hashcat `-m 12` for PostgreSQL md5) and to log in afterwards. Do not treat
+the username as secret or add a step to leak it; just make the Linux account
+reuse that same name and password.
 
 ## Shape B: desktop login
 

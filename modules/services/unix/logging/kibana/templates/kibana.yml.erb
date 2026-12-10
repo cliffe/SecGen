@@ -1,6 +1,15 @@
 server.host: "<%= @kibana_ip %>"
 server.port: <%= @kibana_port %>
+<% if @enable_security -%>
+elasticsearch.hosts: ["https://<%= @elasticsearch_ip %>:<%= @elasticsearch_port %>"]
+elasticsearch.username: "kibana_system"
+elasticsearch.password: "${KIBANA_ES_PASSWORD}"
+elasticsearch.ssl.certificateAuthorities: ["/etc/kibana/es-ca.crt"]
+# readiness checks (and the secgen_test) poll /api/status without logging in
+status.allowAnonymous: true
+<% else -%>
 elasticsearch.hosts: ["http://<%= @elasticsearch_ip %>:<%= @elasticsearch_port %>"]
+<% end -%>
 xpack.security.encryptionKey: "<%= SecureRandom.hex %>"
 xpack.encryptedSavedObjects.encryptionKey: "<%= SecureRandom.hex %>"
 xpack.reporting.encryptionKey: "<%= SecureRandom.hex %>"

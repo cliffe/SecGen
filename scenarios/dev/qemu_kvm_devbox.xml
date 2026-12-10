@@ -9,6 +9,7 @@
   <description>A single VM for developing against QEMU directly: nested KVM, QEMU, libvirt and build
     tools, with disposable guests started by the devbox-new-target command. Needs nested
     virtualisation enabled on the Proxmox node.</description>
+  <lab_sheet_url>https://cliffe.github.io/HacktivityLabSheets/labs/projects/qemu-kvm-devbox/</lab_sheet_url>
 
   <type>test</type>
 
@@ -18,28 +19,35 @@
 
     <input into_datastore="accounts">
       <generator type="account">
-        <input into="username"><value>sam</value></input>
-        <input into="password"><generator type="strong_password_generator"/></input>
-        <input into="super_user"><value>true</value></input>
+        <input into="username">
+          <value>developer</value>
+        </input>
+        <input into="password">
+          <value>tiaspbqe2r</value>
+        </input>
+        <input into="super_user">
+          <value>true</value>
+        </input>
       </generator>
     </input>
 
     <utility module_path=".*/parameterised_accounts">
-      <input into="accounts"><datastore>accounts</datastore></input>
+      <input into="accounts">
+        <datastore>accounts</datastore>
+      </input>
     </utility>
 
     <utility module_path=".*/qemu_kvm_devbox">
-      <input into="accounts"><datastore>accounts</datastore></input>
+      <input into="accounts">
+        <datastore>accounts</datastore>
+      </input>
     </utility>
 
-    <network type="public_network"/>
+    <network type="private_network"/>
 
-    <input into_datastore="spoiler_admin_pass">
-      <generator type="strong_password_generator"/>
-    </input>
     <build type="cleanup">
       <input into="root_password">
-        <datastore>spoiler_admin_pass</datastore>
+        <value>tiaspbqe2r</value>
       </input>
     </build>
   </system>

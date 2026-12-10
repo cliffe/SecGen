@@ -8,9 +8,9 @@
   <author>Z. Cliffe Schreuders</author>
   <description>
     # Introduction
-    This lab provides a comprehensive overview of logging and security information and event management (SIEM) concepts, with an emphasis on the context of Linux systems. Logging is a critical aspect of system administration and security, enabling the monitoring of system events and providing valuable insights into system activities. The lab covers the fundamentals of logging, including the systemd journal and traditional syslog, and introduces the Elastic (ELK) Stack as a powerful SIEM solution. It also explores the usage of Auditbeat to monitor system audit information and highlights the role of a Security Operations Centre (SOC) in managing and responding to security incidents.
+    This lab covers logging and security information and event management (SIEM), with an emphasis on Linux systems. Logging is a core part of system administration and security: logs record what happened on a system, and they are often the main evidence available when investigating a security incident. The lab starts with the fundamentals, the systemd journal and traditional syslog, and shows why logs kept only on the machine that wrote them cannot be trusted once an attacker has control of it.
 
-    In this lab, you will learn how to use various logging tools and commands, such as journalctl and syslog, to access and analyze system logs. You will gain practical experience in configuring logging rules, utilizing regular expressions to filter log data, and exploring log rotation for efficient log management. Additionally, you will set up Auditbeat to monitor system activities and visualize the collected data using Elastic Stack. By the end of the lab, you will have a strong foundation in log management, SIEM, and be well-equipped to enhance the security and monitoring capabilities of Linux systems.
+    The second part of the lab uses the Elastic (ELK) Stack as a SIEM. You will configure Auditbeat to collect audit events from your desktop, search and visualise them in Kibana, and then use the SIEM to investigate a complete attack, from an SSH brute force through privilege escalation, persistence and data theft to the attacker covering their tracks. You will then move from investigating after the event to detecting it as it happens, by writing and tuning a detection rule, and finally to responding automatically, by finishing a security orchestration, automation and response (SOAR) playbook that blocks an attacker and opens a case.
 
     This is a Hackerbot lab. Work through the lab sheet, then when prompted interact with Hackerbot.
   </description>
@@ -39,6 +39,7 @@
   <CyBOK KA="SOIM" topic="Analyse: Analysis Methods">
     <keyword>contribution of SIEM to analysis and detection</keyword>
     <keyword>EVENTS - ANALYSIS</keyword>
+    <keyword>misuse detection</keyword>
   </CyBOK>
   <CyBOK KA="SOIM" topic="Plan: Security Information and Event Management">
     <keyword>data collection</keyword>
@@ -48,8 +49,13 @@
   </CyBOK>
   <CyBOK KA="SOIM" topic="Execute: Mitigation and Countermeasures">
     <keyword>SIEM platforms and countermeasures</keyword>
+    <keyword>SOAR: Security Orchestration, Automation and Response</keyword>
     <keyword>SECURITY INFORMATION AND EVENT MANAGEMENT (SIEM)</keyword>
     <keyword>Configuring Elastic Stack for centralised logging and SIEM</keyword>
+  </CyBOK>
+  <CyBOK KA="SOIM" topic="Knowledge: Intelligence and Analytics">
+    <keyword>cyber-threat intelligence</keyword>
+    <keyword>information sharing</keyword>
   </CyBOK>
 
   <video>
@@ -88,7 +94,7 @@
       <network_ip system="hackerbot_server"/>
     </input>
 
-    <!--generate two accounts, YOU and someone else-->
+    <!-- three accounts: 0 you (Kibana login, superuser), 1 an administrator, 2 the victim (weak password, brute forced by Hackerbot) -->
     <input into_datastore="accounts">
       <generator type="account">
         <input into="username">
@@ -141,7 +147,18 @@
           </generator>
         </input>
         <input into="password">
-          <value>test</value>
+          <encoder module_path=".*/random_string_selector">
+            <input into="strings_to_encode">
+              <value>sunshine1</value>
+              <value>liverpool</value>
+              <value>summer2024</value>
+              <value>qwerty123</value>
+              <value>hello123</value>
+              <value>chelsea1</value>
+              <value>password1</value>
+              <value>matrix</value>
+            </input>
+          </encoder>
         </input>
         <input into="super_user">
           <value>false</value>
@@ -161,6 +178,23 @@
     </input>
     <input into_datastore="hackerbot_key">
       <generator type="ssh_key_pair"/>
+    </input>
+    <!-- the SOAR playbook's key: SIEM server to the soar account on the desktop -->
+    <input into_datastore="soar_key">
+      <generator type="ssh_key_pair"/>
+    </input>
+    <!-- the victim's sudo rule, which the kill chain abuses to get root -->
+    <input into_datastore="sudo_program">
+      <encoder module_path=".*/random_string_selector">
+        <input into="strings_to_encode">
+          <value>/usr/bin/find</value>
+          <value>/usr/bin/awk</value>
+          <value>/usr/bin/perl</value>
+          <value>/usr/bin/env</value>
+          <value>/usr/bin/tar</value>
+          <value>/usr/bin/python3</value>
+        </input>
+      </encoder>
     </input>
 
     <input into_datastore="elasticsearch_port">
@@ -206,6 +240,10 @@
       <input into="autostart">
         <value>true</value>
       </input>
+      <!-- Kibana takes a few minutes to start: open Firefox once it answers -->
+      <input into="autostart_wait_for_start_page">
+        <value>true</value>
+      </input>
       <input into="start_page">
         <encoder module_path=".*/concatenate">
           <input into="strings_to_encode">
@@ -226,6 +264,13 @@
       <input into="elasticsearch_port">
         <datastore access="0">elasticsearch_port</datastore>
       </input>
+      <input into="enable_security">
+        <value>true</value>
+      </input>
+      <!-- Kibana login: the student's lab account (superuser) -->
+      <input into="accounts">
+        <datastore access="0">accounts</datastore>
+      </input>
     </service>
 
     <service module_path=".*/logstash">
@@ -237,6 +282,9 @@
       </input>
       <input into="elasticsearch_port">
         <datastore access="0">elasticsearch_port</datastore>
+      </input>
+      <input into="enable_security">
+        <value>true</value>
       </input>
     </service>
 
@@ -252,6 +300,9 @@
       </input>
       <input into="elasticsearch_port">
         <datastore access="0">elasticsearch_port</datastore>
+      </input>
+      <input into="enable_security">
+        <value>true</value>
       </input>
     </service>
 
@@ -270,6 +321,27 @@
       </input>
       <input into="logstash_port">
         <datastore access="0">logstash_port</datastore>
+      </input>
+    </utility>
+
+    <utility module_path=".*/soar_playbook">
+      <input into="role">
+        <value>console</value>
+      </input>
+      <input into="accounts">
+        <datastore access="0">accounts</datastore>
+      </input>
+      <input into="soar_key">
+        <datastore>soar_key</datastore>
+      </input>
+      <input into="desktop_ip">
+        <datastore access="1">IP_addresses</datastore>
+      </input>
+      <input into="siem_ip">
+        <datastore access="0">IP_addresses</datastore>
+      </input>
+      <input into="kibana_port">
+        <datastore access="0">kibana_port</datastore>
       </input>
     </utility>
 
@@ -297,6 +369,10 @@
       </input>
       <input into="logstash_port">
         <datastore access="0">logstash_port</datastore>
+      </input>
+      <!-- file integrity monitoring of /etc on the desktop (recursive) -->
+      <input into="file_integrity_paths">
+        <value>/etc</value>
       </input>
     </utility>
     <utility module_path=".*/filebeat.*">
@@ -350,6 +426,41 @@
       </input>
     </utility>
 
+    <!-- the victim may run one program as root: the kill chain's way to root -->
+    <utility module_path=".*/sudo_rule">
+      <input into="username">
+        <datastore access="2" access_json="['username']">accounts</datastore>
+      </input>
+      <input into="commands">
+        <datastore>sudo_program</datastore>
+      </input>
+      <!-- a neutral file name, so listing /etc/sudoers.d does not name the account the attacker targets -->
+      <input into="rule_name">
+        <value>90-maintenance</value>
+      </input>
+    </utility>
+
+    <utility module_path=".*/soar_playbook">
+      <input into="role">
+        <value>responder</value>
+      </input>
+      <input into="accounts">
+        <datastore access="0">accounts</datastore>
+      </input>
+      <input into="soar_key">
+        <datastore>soar_key</datastore>
+      </input>
+      <input into="desktop_ip">
+        <datastore access="1">IP_addresses</datastore>
+      </input>
+      <input into="siem_ip">
+        <datastore access="0">IP_addresses</datastore>
+      </input>
+      <input into="kibana_port">
+        <datastore access="0">kibana_port</datastore>
+      </input>
+    </utility>
+
     <utility module_path=".*/hackerbot_client">
       <input into="ssh_key_pair">
         <datastore>hackerbot_key</datastore>
@@ -384,8 +495,6 @@
     <utility module_path=".*/handy_cli_tools"/>
     <utility module_path=".*/nmap"/>
 
-    <service type="httpd"/>
-
     <utility module_path=".*/hackerbot">
       <input into="ssh_key_pair">
         <datastore>hackerbot_key</datastore>
@@ -394,6 +503,15 @@
         <generator module_path=".*/hb_siem">
           <input into="accounts">
             <datastore>accounts</datastore>
+          </input>
+          <input into="desktop_ip">
+            <datastore access="1">IP_addresses</datastore>
+          </input>
+          <input into="siem_ip">
+            <datastore access="0">IP_addresses</datastore>
+          </input>
+          <input into="sudo_program">
+            <datastore>sudo_program</datastore>
           </input>
         </generator>
       </input>

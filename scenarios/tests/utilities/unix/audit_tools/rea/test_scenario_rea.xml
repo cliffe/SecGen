@@ -15,11 +15,11 @@
   <type>test</type>
 
   <system>
-    <system_name>llm_relay</system_name>
+    <system_name>llm_relay_server</system_name>
     <base platform="linux" distro="Debian 12" type="desktop"/>
 
     <input into_datastore="IP_addresses">
-      <network_ip system="llm_relay"/>
+      <network_ip system="llm_relay_server"/>
       <network_ip system="ghidra_kali"/>
     </input>
 

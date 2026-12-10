@@ -11,7 +11,10 @@ class CustomPasswordGenerator < StringGenerator
   end
 
   def generate
-    self.outputs << File.readlines("#{PASSWORDLISTS_DIR}/#{list_name}").sample.chomp
+    # Skip blank lines and John the Ripper "#!comment:" header lines.
+    passwords = File.readlines("#{PASSWORDLISTS_DIR}/#{list_name}").map(&:chomp)
+    passwords.reject! { |line| line.strip.empty? || line.start_with?('#!comment') }
+    self.outputs << passwords.sample
   end
 
   def get_options_array

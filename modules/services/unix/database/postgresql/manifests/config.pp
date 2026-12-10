@@ -8,6 +8,14 @@ class postgresql::config {
   $listen_addresses = $secgen_parameters['listen_addresses'][0]
   $auth_method      = $secgen_parameters['auth_method'][0]
 
+  # Store the role password in the format the pg_hba method expects. PostgreSQL 15
+  # defaults to scram-sha-256, so an md5 auth_method would otherwise leave a scram
+  # hash behind (md5 logins still work, but pg_authid would not hold an md5 hash).
+  $pw_encryption = $auth_method ? {
+    'md5'   => 'md5',
+    default => 'scram-sha-256',
+  }
+
   $conf_dir = '/etc/postgresql/15/main'
   $setup_sql = '/var/lib/postgresql/secgen_setup.sql'
 

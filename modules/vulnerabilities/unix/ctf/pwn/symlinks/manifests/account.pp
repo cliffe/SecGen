@@ -31,13 +31,13 @@ define symlinks::account($username, $password, $strings_to_leak, $leaked_filenam
   }
 
   ensure_packages('build-essential')
-  ensure_packages('gcc-multilib')
+  ensure_packages(secgen_functions::multilib_packages())
 
 
   exec { "$username-compileandsetup1":
     cwd     => "/home/$username/",
     command => "gcc -o prompt prompt.c && sudo chown $username:shadow prompt && sudo chmod 2755 prompt",
     path    => [ '/bin/', '/sbin/' , '/usr/bin/', '/usr/sbin/' ],
-    require => Package['build-essential', 'gcc-multilib']
+    require => Package['build-essential']
   }
 }

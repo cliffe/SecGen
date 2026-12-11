@@ -48,6 +48,8 @@
   </default_input>
 
   <!-- TODO: test me: disabled until tested -->
+  <!-- amd64 only: teaches 32-bit x86 stack overflows (-m32) -->
+  <arch>amd64</arch>
   <conflict>
     <name>.*</name>
   </conflict>

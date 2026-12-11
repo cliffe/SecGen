@@ -9,7 +9,8 @@ class gcc::install {
 
   # build-essential already depends on g++ and make; they are listed so that
   # other modules (and the secgen_test) can rely on them being present.
-  package { ['gcc-multilib', 'build-essential', 'g++', 'make']:
+  # gcc-multilib (gcc -m32) on amd64 only: arm64 has no multilib
+  package { ['build-essential', 'g++', 'make'] + secgen_functions::multilib_packages():
     ensure => 'installed',
   }
 }

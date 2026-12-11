@@ -16,6 +16,8 @@
   <reference>https://thefengs.com/wuchang/papers/3gse15metactf.pdf</reference>
   <reference>https://bitbucket.org/wuchangfeng/metactf</reference>
 
+  <!-- amd64 only: prebuilt i386 binaries, built with -m32 -->
+  <arch>amd64</arch>
   <read_fact>account</read_fact>
   <read_fact>challenge_list</read_fact>
   <read_fact>include_scaffolding</read_fact>

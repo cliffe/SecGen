@@ -56,6 +56,8 @@
   <software_license>Apache</software_license>
 
   <!--optional hints-->
+  <!-- amd64 only: bundled amd64 CouchDB 3.2.1 package -->
+  <arch>amd64</arch>
   <msf_module>exploit/multi/http/apache_couchdb_erlang_rce</msf_module>
   <hint>This exploit is based off on 1F98D's Erlang Cookie - Remote Code Execution </hint>
 

@@ -64,6 +64,8 @@
   <cvss_vector>AV:N/AC:L/Au:N/C:P/I:P/A:P</cvss_vector>
 
   <!--optional hints-->
+  <!-- amd64 only: amd64 GitLab 13.10.2 package -->
+  <arch>amd64</arch>
   <msf_module>exploit/multi/http/gitlab_exif_rce</msf_module>
   <hint>Visit the webapp in a browser at: ip:80 </hint>
   <solution>

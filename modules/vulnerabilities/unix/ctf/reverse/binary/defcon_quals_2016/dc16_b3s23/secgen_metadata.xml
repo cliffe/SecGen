@@ -54,6 +54,8 @@
     <value>Reverse me to find the solution</value>
   </default_input>
 
+  <!-- amd64 only: 32-bit x86 challenge (-m32) -->
+  <arch>amd64</arch>
   <conflict>
     <name>DefCon Quals 2016 - b3s23</name>
   </conflict>

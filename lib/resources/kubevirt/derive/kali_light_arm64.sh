@@ -52,8 +52,10 @@ EOF2
 apt-get update
 "${APT[@]}" purge openvox-agent ruby-openvox || true
 "${APT[@]}" install puppet-agent
-for b in puppet facter hiera; do ln -sf "/opt/puppetlabs/bin/$b" "/usr/local/bin/$b"; done
-puppet --version
+# /usr/bin, not /usr/local/bin: Kali's sudo secure_path leaves /usr/local/bin out, and the
+# provisioner runs puppet through sudo (openvox's /usr/bin/puppet is purged above)
+for b in puppet facter hiera; do ln -sf "/opt/puppetlabs/bin/$b" "/usr/bin/$b"; done
+sudo -n sh -c 'puppet --version'
 
 # Kali's systemd doesn't remount / read-write when the kernel mounted it ro (GRUB's default):
 # boot rw (last wins), as on the amd64 box

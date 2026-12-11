@@ -31,6 +31,10 @@ should work, but they are the ones known to.
 - **Kernel modules** for Kube-OVN: `openvswitch` and `geneve` (plus the usual bridge/veth/tun/
   conntrack/NAT). Most distribution kernels ship them as modules; immutable distributions may build
   them in (then tell Kube-OVN not to load modules, below).
+- **Kernel modules KubeVirt needs on every node**, which small custom kernels (phones, boards) can
+  lack: `vhost_net` (KubeVirt asks for `/dev/vhost-net` for every virtio NIC, so without it no VM
+  schedules) and `dummy` (KubeVirt's bridge binding of a lab network fails with
+  `LinkAdd: operation not supported` without it; the pod-network NIC works either way).
 - **MTU**: Kube-OVN tunnels add about 100 bytes (Geneve). Kube-OVN derives the lab MTU from the
   tunnel interface (1500 - 100 = 1400 on a standard network), and KubeVirt hands that to guests via
   DHCP, so nothing has to change on the network - but if nodes have more than one path between them

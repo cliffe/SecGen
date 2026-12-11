@@ -204,6 +204,10 @@ desktop install most of it):
 ruby secgen.rb --kubevirt-namespace any --kubevirt-arch arm64 kubevirt-fetch-bases
 ```
 
+The builder VM asks for 8 GiB. On a small arm64 node give it less with
+`--kubevirt-builder-memory` (3072Mi is enough for the KDE install), and on a cluster whose arm64
+nodes carry no taint pass `--kubevirt-arm64-toleration none`.
+
 ### By hand
 
 To create one yourself, upload the base's disk image as a PVC (ordinary CDI usage):
@@ -280,6 +284,8 @@ grant you - in that case create the namespace, quota and binding yourself.
                                    (see arm64 labs below)
 --kubevirt-arm64-toleration [k[=v],...]  NoSchedule taints arm64 lab VMs tolerate (default
                                    harryslab.io/gpu; 'none' for none)
+--kubevirt-builder-memory [size]   memory for the builder VM that derives a golden image
+                                   (8192Mi for a cloud image, 2048Mi for a stand-in box)
 ```
 
 No lab gets an interface on a scenario network without Multus, and SecGen says so if the

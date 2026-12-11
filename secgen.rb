@@ -150,6 +150,9 @@ def usage
    --kubevirt-arm64-toleration [key[=value],...]: The NoSchedule taints arm64 lab VMs tolerate
                          (default harryslab.io/gpu, the taint on TinyMM's arm64 nodes; 'none':
                          no tolerations).
+   --kubevirt-builder-memory [size]: Memory for the builder VM that derives a golden image
+                         (default 8192Mi for a cloud image, 2048Mi for a stand-in box); e.g.
+                         3072Mi on a small node.
    COMMANDS:
    run, r: Builds project and then builds the VMs
    build-project, p: Builds project (vagrant and puppet config), but does not build VMs
@@ -918,6 +921,7 @@ opts = GetoptLong.new(
     ['--kubevirt-lab-network', GetoptLong::REQUIRED_ARGUMENT],
     ['--kubevirt-arch', GetoptLong::REQUIRED_ARGUMENT],
     ['--kubevirt-arm64-toleration', GetoptLong::REQUIRED_ARGUMENT],
+    ['--kubevirt-builder-memory', GetoptLong::REQUIRED_ARGUMENT],
     ['--esxiuser', GetoptLong::REQUIRED_ARGUMENT],
     ['--esxipass', GetoptLong::REQUIRED_ARGUMENT],
     ['--esxi-hostname', GetoptLong::REQUIRED_ARGUMENT],
@@ -1120,6 +1124,13 @@ opts.each do |opt, arg|
   when '--kubevirt-arm64-toleration'
     Print.info "KubeVirt arm64 tolerations : #{arg}"
     options[:kubevirtarm64toleration] = arg
+  when '--kubevirt-builder-memory'
+    unless arg.match?(/\A\d+(Mi|Gi)\z/)
+      Print.err "--kubevirt-builder-memory: '#{arg}' is not a size like 3072Mi or 4Gi"
+      exit 1
+    end
+    Print.info "KubeVirt builder VM memory : #{arg}"
+    options[:kubevirtbuildermemory] = arg
   # ESXi options
   when '--esxiuser'
     Print.info "ESXi Username : #{arg}"

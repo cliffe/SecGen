@@ -174,7 +174,8 @@ class KubeVirtGolden
   # Fetch the box behind `reference` and upload it as golden image `image` in `namespace`, or
   # derive the image from it when the reference names a derive script. `nameservers` is the
   # builder VM's DNS (as for lab VMs: the pod network's resolver is unreachable from a guest).
-  def self.fetch(image, namespace, reference, transport, nameservers: ['1.1.1.1'], tolerations: [])
+  def self.fetch(image, namespace, reference, transport, nameservers: ['1.1.1.1'], tolerations: [],
+                 builder_memory: nil)
     unless reference['not_fetchable'].to_s.empty?
       raise FetchError, "#{namespace}/#{image} is not fetched automatically: #{reference['not_fetchable']}. " \
                         "Prepare it by hand (see 'Preparing golden images' in README-KubeVirt.md)"
@@ -192,7 +193,7 @@ class KubeVirtGolden
       fetch_box(image, namespace, reference, transport)
       Print.std "  #{namespace}/#{image} is ready"
     else
-      derive(image, namespace, reference, transport, nameservers, tolerations)
+      derive(image, namespace, reference, transport, nameservers, tolerations, builder_memory)
     end
   end
 
@@ -203,7 +204,7 @@ class KubeVirtGolden
   #      then reboot it and check SecGen's own key logs in
   #   4. stop it and clone its disk into <image>; delete the builder and the source
   # A failed script leaves the builder VM for inspection; the next attempt starts afresh.
-  def self.derive(image, namespace, reference, transport, nameservers, tolerations = [])
+  def self.derive(image, namespace, reference, transport, nameservers, tolerations = [], builder_memory = nil)
     cloud = reference['kind'] == 'cloud'
     script = File.expand_path(reference['derive_script'], ROOT_DIR)
     raise FetchError, "the derive script #{script} (#{reference['module_path']}) does not exist" unless File.file?(script)
@@ -231,7 +232,7 @@ class KubeVirtGolden
     Print.std "  booting builder VM #{namespace}/#{builder}#{cloud ? " (#{reference['arch']})" : ''}"
     transport.kubectl(['apply', '--namespace', namespace, '-f', '-'], false,
                       stdin_data: builder_manifest(builder, namespace, source, source_size, nameservers,
-                                                   cloud ? reference : nil, tolerations))
+                                                   cloud ? reference : nil, tolerations, builder_memory))
     # A stand-in box only takes the RSA insecure key; cloud-init gives the cloud image's vagrant
     # user both halves
     login_key = cloud ? default_key : transport.usable_key(DERIVE_SSH_KEY)
@@ -273,7 +274,7 @@ class KubeVirtGolden
     rescue KubeVirt::TransportError
       false
     end
-    Print.std "  derived: #{guest.call('. /etc/os-release; echo \"$PRETTY_NAME ($(uname -m))\"', key: secgen_key).strip}"
+    Print.std "  derived: #{guest.call('. /etc/os-release; echo "$PRETTY_NAME ($(uname -m))"', key: secgen_key).strip}"
 
     Print.std "  cloning the builder's disk into #{namespace}/#{image}"
     transport.run_cli(transport.virtctl_cmd, ['--namespace', namespace, 'stop', builder], timeout: 120)
@@ -445,7 +446,8 @@ class KubeVirtGolden
 
   # `cloud`: the cloud reference for a cloud image builder (its architecture, cloud-init), or nil
   # for a stand-in box (amd64, its NIC at VirtualBox's slot)
-  def self.builder_manifest(builder, namespace, source, size, nameservers, cloud = nil, tolerations = [])
+  def self.builder_manifest(builder, namespace, source, size, nameservers, cloud = nil, tolerations = [],
+                            memory = nil)
     arm64 = cloud && cloud['arch'] == 'arm64'
     interface = { 'name' => 'default', 'masquerade' => {} }
     interface['pciAddress'] = DERIVE_PCI_ADDRESS unless cloud
@@ -456,8 +458,10 @@ class KubeVirtGolden
       disks << { 'name' => 'cloudinit', 'disk' => { 'bus' => 'virtio' } }
     end
     # a cloud image builder installs a desktop: more memory than a stand-in's dist-upgrade
+    # (--kubevirt-builder-memory overrides it, e.g. on a small node)
+    memory = memory.to_s.empty? ? (cloud ? '8192Mi' : '2048Mi') : memory
     domain = { 'machine' => { 'type' => arm64 ? 'virt' : 'q35' }, 'cpu' => { 'cores' => cloud ? 4 : 2 },
-               'memory' => { 'guest' => cloud ? '8192Mi' : '2048Mi' },
+               'memory' => { 'guest' => memory },
                'devices' => { 'disks' => disks, 'interfaces' => [interface] } }
     domain['firmware'] = { 'bootloader' => { 'efi' => { 'secureBoot' => false } } } if arm64
     pod_spec = { 'dnsPolicy' => 'None', 'dnsConfig' => { 'nameservers' => nameservers },

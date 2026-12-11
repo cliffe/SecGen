@@ -328,7 +328,8 @@ class KubeVirtFunctions
       end
       ensure_golden_namespace(transport, namespace)
       KubeVirtGolden.fetch(image, namespace, reference, transport, nameservers: dns_nameservers(options),
-                                                                   tolerations: tolerations(options))
+                                                                   tolerations: tolerations(options),
+                                                                   builder_memory: options[:kubevirtbuildermemory])
     end
   rescue KubeVirtGolden::FetchError, KubeVirt::TransportError => e
     raise BuildError, "cannot fetch a golden image: #{e.message}"

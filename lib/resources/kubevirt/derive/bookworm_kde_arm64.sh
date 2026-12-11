@@ -65,6 +65,9 @@ EOF
 rm -f /etc/network/interfaces.d/50-cloud-init /etc/systemd/network/*cloud-init* /etc/netplan/*cloud-init* 2>/dev/null || true
 "${APT[@]}" purge cloud-init cloud-guest-utils cloud-initramfs-growroot || true
 rm -rf /var/lib/cloud /etc/cloud /etc/sudoers.d/90-cloud-init-users
+# The cloud image configures its NIC with systemd-networkd; ifupdown does that now, and
+# networkd-wait-online would fail (and hold up every boot) waiting for a link it no longer manages
+systemctl disable systemd-networkd.service systemd-networkd.socket systemd-networkd-wait-online.service 2>/dev/null || true
 # NetworkManager (from the desktop) leaves interfaces in /etc/network/interfaces alone
 "${APT[@]}" autoremove --purge
 

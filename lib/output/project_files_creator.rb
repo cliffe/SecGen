@@ -1,6 +1,7 @@
 require 'erb'
 require_relative '../helpers/constants.rb'
 require_relative '../helpers/network.rb'
+require_relative '../helpers/kubevirt.rb'
 require_relative 'xml_scenario_generator.rb'
 require_relative 'xml_marker_generator.rb'
 require_relative 'xml_cybok_generator.rb'
@@ -100,6 +101,13 @@ class ProjectFilesCreator
     FileUtils.mkpath "#{@out_dir}/puppet/" unless File.exist?("#{@out_dir}/puppet/")
     FileUtils.mkpath "#{@out_dir}/environments/production/" unless File.exist?("#{@out_dir}/environments/production/")
 
+    # Create a minimal Gemfile to prevent Vagrant's embedded Ruby from walking up
+    # to the SecGen root and loading its Gemfile (which causes bundler conflicts)
+    gemfile_path = "#{@out_dir}/Gemfile"
+    unless File.exist?(gemfile_path)
+      File.write(gemfile_path, "# placeholder - prevents bundler walk-up into SecGen root\n")
+    end
+
     # for each system, create a puppet modules directory using librarian-puppet
     @systems.each do |system|
       @currently_processing_system = system # for template access
@@ -155,6 +163,17 @@ class ProjectFilesCreator
     efile = "#{@out_dir}/environments/production/environment.conf"
     Print.std "Creating Puppet Environent file: #{efile}"
     FileUtils.touch(efile)
+
+    # KubeVirt: the golden images must exist (or be fetched) and their sizes are read for the
+    # clones, before the Vagrantfile names them.
+    if KubeVirtFunctions.provider_kubevirt?(@options)
+      begin
+        @kubevirt_settings = KubeVirtFunctions.prepare_project(@systems, @out_dir, @options)
+      rescue KubeVirtFunctions::BuildError => e
+        Print.err e.message
+        exit 1
+      end
+    end
 
     vfile = "#{@out_dir}/Vagrantfile"
     Print.std "Creating Vagrant file: #{vfile}"
@@ -232,7 +251,7 @@ class ProjectFilesCreator
 
     # zip up the CTFd export
     begin
-      Zip::ZipFile.open(ctfdfile, Zip::ZipFile::CREATE) { |zipfile|
+      Zip::File.open(ctfdfile, create: true) { |zipfile|
         zipfile.mkdir("db")
         ctfd_files.each do |ctfd_file_name, ctfd_file_content|
           zipfile.get_output_stream("db/#{ctfd_file_name}") { |f|
@@ -266,7 +285,11 @@ class ProjectFilesCreator
       Print.std "Wrote test context (credentials excluded)"
     end
 
-    Print.std "VM(s) can be built using 'vagrant up' in #{@out_dir}"
+    if KubeVirtFunctions.provider_kubevirt?(@options)
+      Print.std "KubeVirt VM(s) can be built with: ruby secgen.rb --project #{@out_dir} build-vms (or 'vagrant up' in it)"
+    else
+      Print.std "VM(s) can be built using 'vagrant up' in #{@out_dir}"
+    end
 
   end
 

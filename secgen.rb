@@ -11,6 +11,7 @@ require_relative 'lib/helpers/print.rb'
 require_relative 'lib/helpers/gem_exec.rb'
 require_relative 'lib/helpers/ovirt.rb'
 require_relative 'lib/helpers/proxmox.rb'
+require_relative 'lib/helpers/kubevirt.rb'
 require_relative 'lib/helpers/destroy_functions.rb'
 require_relative 'lib/readers/system_reader.rb'
 require_relative 'lib/readers/module_reader.rb'
@@ -49,8 +50,10 @@ def usage
               destroy its VMs and retry (counts against --retries). Off by default: a build
               is never cut short.
    --no-parallel: Build one VM at a time.
+   --verbose: Show full Vagrant log output as VMs are being built.
    --keep-vms: test-scenario/test-module: keep the VMs and project after testing, even on PASS.
    --keep-dir: destroy-project: delete the VMs but keep the project directory.
+              (destroy-project also deletes a KubeVirt project's lab: its VMs, disks and networks.)
    --test-base [base]: test-module: base module for the test VM, as modules/bases/<name> or <name>
               (default debian_bookworm_desktop_kde).
 
@@ -104,6 +107,41 @@ def usage
        as the fact llm_api_key at provision time. Not written to the project: the Vagrantfile reads it from
        SECGEN_LLM_API_KEY. Keep it in a --read-options file, not on the command line.
 
+   KUBEVIRT OPTIONS:
+   --kubevirt-namespace [namespace]: Run the lab in this namespace (this is what selects the
+              KubeVirt provider). Defaults to no namespace, i.e. the provider is not used.
+   --kubevirt-kubeconfig [path]: Kubeconfig to use (defaults to the ambient KUBECONFIG)
+   --kubevirt-storage-class [name]: Storage class for the cloned root disks (default: the
+              cluster's default StorageClass)
+   --kubevirt-golden-namespace [namespace]: Namespace holding the golden base images
+              (default: secgen-bases)
+   --kubevirt-cpus [number]: Virtual CPUs per VM (default: 2)
+   --kubevirt-ssh-key [path]: Private key for the guest's vagrant user (defaults to the
+              published Vagrant insecure key in lib/resources/kubevirt)
+   --kubevirt-dns [nameserver]: Nameserver(s) to hand the guest (comma separated, default
+              1.1.1.1) alongside dnsPolicy None: a masquerade guest can reach neither the
+              cluster's DNS nor the node's resolver. See 'Guest DNS' in README-KubeVirt.md.
+   --kubevirt-package-mirror [url]: Package mirror for the repositories modules add through
+              secgen_functions::mirror_url (Docker, Elastic, sury.org), laid out as
+              http://mirror/download.docker.com/... (default: none, the upstream URLs;
+              Hacktivity's 172.33.0.44 mirror is only reachable from its Proxmox/oVirt)
+   --kubevirt-create-namespace: Create the namespace (with a quota and clone access to the
+              golden images) if it does not exist
+   --kubevirt-halt: Halt the VMs after provisioning (runStrategy Halted)
+   --kubevirt-no-fetch-bases: Do not fetch missing golden images: by default a missing one is
+              fetched from its base's Vagrant box (downloaded, verified, converted and uploaded
+              to the golden namespace; needs curl, tar and qemu-img). See kubevirt-fetch-bases.
+   --kubevirt-image-size [size]: Size of the cloned root disk (e.g. 34Gi). Must be at least
+              the golden image's size. Default is to read it from the cluster.
+   --kubevirt-placement [placement]: Where a lab's VMs go: 'spread' (default; over the
+              cluster's nodes, so a lab bigger than any one node still builds), 'compact'
+              (all on one node) or a node name. With the 'bridge' lab network backend a
+              scenario network only reaches VMs on one node, so such a lab needs 'compact':
+              see 'Networking' in README-KubeVirt.md.
+   --kubevirt-lab-network [backend]: How a lab's scenario networks are built: 'ovn' (Kube-OVN
+                         logical switches that span every node, so a lab may spread over the
+                         cluster), 'bridge' (node-local Linux bridges; keep the lab on one node), or
+                         'auto' (default: ovn when the cluster serves the kubeovn.io API).
    COMMANDS:
    run, r: Builds project and then builds the VMs
    build-project, p: Builds project (vagrant and puppet config), but does not build VMs
@@ -113,6 +151,10 @@ def usage
               (snapshots and networking)
    proxmox-post-build: only performs the proxmox actions that normally follow a successful vm build
               (snapshots and networking)
+   kubevirt-fetch-bases: fetches the golden images that are missing: those of a scenario's
+              bases (with --scenario), of a project's VMs (with --project), or else of every
+              base that has a KubeVirt image (skipping those prepared by hand). Builds fetch
+              missing ones themselves.
    create-forensic-image: Builds forensic images from a previously generated project
               (can be used in combination with --project [dir])
    test-scenario [xml file]: Builds the scenario (or --scenario), runs every module's
@@ -134,7 +176,8 @@ end
 
 # Builds the vagrant configuration file based on a scenario file
 # @return build_number [Integer] Current project's build number
-def build_config(scenario, out_dir, options)
+# Read a scenario and resolve its systems' modules (the randomisation), as for a project build
+def resolve_systems(scenario, options)
   Print.info 'Reading configuration file for virtual machines you want to create...'
   # read the scenario file describing the systems, which contain vulnerabilities, services, etc
   # this returns an array/hashes structure
@@ -159,7 +202,15 @@ def build_config(scenario, out_dir, options)
     system.module_selections = system.resolve_module_selection(all_available_modules, options)
     system
   }
+  systems
+end
+
+def build_config(scenario, out_dir, options)
+  systems = resolve_systems(scenario, options)
   warn_virtualbox_bases(systems, options)
+  # Scenario network settings the KubeVirt provider cannot honour are named rather than silently
+  # dropped. The networks themselves do become interfaces (lib/helpers/kubevirt.rb).
+  KubeVirtFunctions.warn_network_module_limits(systems, options) if KubeVirtFunctions.provider_kubevirt?(options)
 
   Print.info "Creating project: #{out_dir}..."
   # creates Vagrantfile and other outputs and starts the vagrant installation
@@ -174,7 +225,8 @@ end
 def warn_virtualbox_bases(systems, options)
   return if (options.has_key?(:ovirtuser) && options.has_key?(:ovirtpass)) ||
             (options.has_key?(:proxmoxuser) && options.has_key?(:proxmoxpass)) ||
-            (options.has_key?(:esxiuser) && options.has_key?(:esxipass))
+            (options.has_key?(:esxiuser) && options.has_key?(:esxipass)) ||
+            KubeVirtFunctions.provider_kubevirt?(options)
   systems.each do |system|
     system.module_selections.each do |mod|
       next unless mod.module_type == 'base' && mod.attributes['virtualbox_warning']
@@ -193,6 +245,26 @@ def build_vms(scenario, project_dir, options)
   end
 
   project_dir + '/scenario.xml'
+
+  # A project generated for KubeVirt is built there even without --kubevirt-namespace (never by
+  # falling through to Vagrant), and only in the namespace it was generated for.
+  begin
+    KubeVirtFunctions.apply_project_context!(project_dir, options)
+  rescue KubeVirtFunctions::BuildError => e
+    Print.err e.message
+    exit 1
+  end
+
+  # KubeVirt: Vagrant (the vagrant-kubevirt plugin) builds the lab, in a namespace that has to
+  # exist first, with clone access to the golden images.
+  if KubeVirtFunctions.provider_kubevirt?(options)
+    begin
+      KubeVirtFunctions.prepare_build(options)
+    rescue KubeVirtFunctions::BuildError => e
+      Print.err e.message
+      exit 1
+    end
+  end
 
   Print.info "Building project: #{project_dir}"
   system = ''
@@ -229,12 +301,13 @@ def build_vms(scenario, project_dir, options)
     if vagrant_output[:status] == 0
       Print.info 'VMs created.'
       successful_creation = true
-      if options[:shutdown] or OVirtFunctions::provider_ovirt?(options) or ProxmoxFunctions::provider_proxmox?(options)
+      if options[:shutdown] or options[:kubevirthalt] or OVirtFunctions::provider_ovirt?(options) or ProxmoxFunctions::provider_proxmox?(options)
         Print.info 'Shutting down VMs.'
         sleep(30)
         GemExec.exe('vagrant', project_dir, 'halt')
       end
     else
+      KubeVirtFunctions.explain_vagrant_failure(vagrant_output[:output], options) if KubeVirtFunctions.provider_kubevirt?(options)
       if retry_count > 0
         # Identify which VMs failed
         if vagrant_output[:exception].class == ProcessHelper::UnexpectedExitStatusError
@@ -404,6 +477,47 @@ end
 test_snapshot ? snapshot_failed : nil
 end
 
+# The KubeVirt commands act on an existing project: it must be a KubeVirt project, and its
+# recorded namespace (and kubeconfig) are what the command uses -- see
+# KubeVirtFunctions.apply_project_context!.
+def kubevirt_project!(options, project_dir, action)
+  unless project_dir
+    Print.err "Please specify the project directory to #{action} (--project [dir])"
+    usage
+    exit 1
+  end
+  return if KubeVirtFunctions.apply_project_context!(project_dir, options)
+
+  Print.err "#{project_dir} is not a KubeVirt project (it has no kubevirt_test_context.json): " \
+            'generate it with --kubevirt-namespace'
+  exit 1
+rescue KubeVirtFunctions::BuildError => e
+  Print.err e.message
+  exit 1
+end
+
+# The golden images of a scenario's bases, a project's VMs, or every base with a KubeVirt image
+def kubevirt_fetch_bases(options, scenario, project_dir)
+  bases = if project_dir
+            kubevirt_project!(options, project_dir, 'fetch the golden images of')
+            nil
+          elsif scenario
+            resolve_systems(scenario, options).map { |system|
+              system.module_selections.find { |mod| mod.module_type == 'base' }
+            }.compact
+          else
+            ModuleReader.read_bases
+          end
+  if bases.nil?
+    KubeVirtFunctions.fetch_project_bases(project_dir, options)
+  else
+    KubeVirtFunctions.fetch_bases(bases, options, all_bases: scenario.nil?)
+  end
+rescue KubeVirtFunctions::BuildError => e
+  Print.err e.message
+  exit 1
+end
+
 # Make forensic image helper methods
 #################################################
 # Create an EWF forensic image
@@ -521,7 +635,7 @@ def get_vm_names(scenario)
   vm_names
 end
 
-def reboot_cycle(project_dir)
+def reboot_cycle(project_dir, options)
   Print.info 'Shutting down VMs.'
   sleep(30)
   GemExec.exe('vagrant', project_dir, 'halt')
@@ -534,7 +648,7 @@ def post_provision_tests(project_dir, options)
   tests_passed = true
   unless options[:notests]
     Print.info 'Restarting for post-provision tests...'
-    reboot_cycle(project_dir)
+    reboot_cycle(project_dir, options)
     Print.info 'Running post-provision tests...'
 
     # Anything but PASS fails the build: a SKIP (could not test, e.g. no IP) is unverified,
@@ -751,6 +865,7 @@ opts = GetoptLong.new(
     ['--no-tests', GetoptLong::NO_ARGUMENT],
     ['--no-destroy-on-failure', GetoptLong::NO_ARGUMENT],
     ['--no-parallel', GetoptLong::NO_ARGUMENT],
+    ['--verbose', GetoptLong::NO_ARGUMENT],
     ['--retries', GetoptLong::REQUIRED_ARGUMENT],
     ['--vagrant-timeout', GetoptLong::REQUIRED_ARGUMENT],
     ['--keep-vms', GetoptLong::NO_ARGUMENT],
@@ -774,6 +889,20 @@ opts = GetoptLong.new(
     ['--proxmox-template-suffix', GetoptLong::REQUIRED_ARGUMENT],
     ['--llm-api-key', GetoptLong::REQUIRED_ARGUMENT],
     ['--proxmox-post-boot', GetoptLong::NO_ARGUMENT],
+    ['--kubevirt-namespace', GetoptLong::REQUIRED_ARGUMENT],
+    ['--kubevirt-kubeconfig', GetoptLong::REQUIRED_ARGUMENT],
+    ['--kubevirt-storage-class', GetoptLong::REQUIRED_ARGUMENT],
+    ['--kubevirt-golden-namespace', GetoptLong::REQUIRED_ARGUMENT],
+    ['--kubevirt-cpus', GetoptLong::REQUIRED_ARGUMENT],
+    ['--kubevirt-ssh-key', GetoptLong::REQUIRED_ARGUMENT],
+    ['--kubevirt-dns', GetoptLong::REQUIRED_ARGUMENT],
+    ['--kubevirt-package-mirror', GetoptLong::REQUIRED_ARGUMENT],
+    ['--kubevirt-create-namespace', GetoptLong::NO_ARGUMENT],
+    ['--kubevirt-halt', GetoptLong::NO_ARGUMENT],
+    ['--kubevirt-image-size', GetoptLong::REQUIRED_ARGUMENT],
+    ['--kubevirt-no-fetch-bases', GetoptLong::NO_ARGUMENT],
+    ['--kubevirt-placement', GetoptLong::REQUIRED_ARGUMENT],
+    ['--kubevirt-lab-network', GetoptLong::REQUIRED_ARGUMENT],
     ['--esxiuser', GetoptLong::REQUIRED_ARGUMENT],
     ['--esxipass', GetoptLong::REQUIRED_ARGUMENT],
     ['--esxi-hostname', GetoptLong::REQUIRED_ARGUMENT],
@@ -785,6 +914,7 @@ opts = GetoptLong.new(
 )
 
 scenario = SCENARIO_XML
+scenario_given = false
 project_dir = nil
 options = {}
 
@@ -796,6 +926,7 @@ opts.each do |opt, arg|
     usage
   when '--scenario'
     scenario = arg;
+    scenario_given = true
   when '--project'
     project_dir = arg;
   when '--prefix'
@@ -914,6 +1045,54 @@ opts.each do |opt, arg|
   when '--proxmox-post-boot'
     Print.info "Proxmox start all VMs post provision"
     options[:proxmox_post_boot] = true
+  # KubeVirt options. The namespace is what selects the provider; there are no credentials
+  # here because kubectl and virtctl use the ambient kubeconfig.
+  when '--kubevirt-namespace'
+    Print.info "KubeVirt namespace : #{arg}"
+    options[:kubevirtnamespace] = arg
+  when '--kubevirt-kubeconfig'
+    Print.info "KubeVirt kubeconfig : #{arg}"
+    options[:kubevirtkubeconfig] = arg
+  when '--kubevirt-storage-class'
+    Print.info "KubeVirt storage class : #{arg}"
+    options[:kubevirtstorageclass] = arg
+  when '--kubevirt-golden-namespace'
+    Print.info "KubeVirt golden image namespace : #{arg}"
+    options[:kubevirtgoldennamespace] = arg
+  when '--kubevirt-cpus'
+    Print.info "KubeVirt CPUs per VM : #{arg}"
+    options[:kubevirtcpus] = arg
+  when '--kubevirt-ssh-key'
+    Print.info "KubeVirt guest ssh key : #{arg}"
+    options[:kubevirtsshkey] = arg
+  when '--kubevirt-dns'
+    Print.info "KubeVirt guest nameserver(s) : #{arg}"
+    options[:kubevirtdns] = arg
+  when '--kubevirt-package-mirror'
+    Print.info "KubeVirt package mirror : #{arg}"
+    options[:kubevirtpackagemirror] = arg
+  when '--kubevirt-create-namespace'
+    Print.info 'KubeVirt: creating the namespace if it does not exist'
+    options[:kubevirtcreatenamespace] = true
+  when '--kubevirt-halt'
+    Print.info 'Halting KubeVirt VMs after provisioning'
+    options[:kubevirthalt] = true
+  when '--kubevirt-image-size'
+    Print.info "KubeVirt cloned disk size : #{arg}"
+    options[:kubevirtimagesize] = arg
+  when '--kubevirt-no-fetch-bases'
+    Print.info 'KubeVirt: not fetching missing golden images'
+    options[:kubevirtnofetch] = true
+  when '--kubevirt-placement'
+    Print.info "KubeVirt lab placement : #{arg} (spread, compact, or a node name)"
+    options[:kubevirtplacement] = arg
+  when '--kubevirt-lab-network'
+    unless %w(auto ovn bridge).include?(arg)
+      Print.err "--kubevirt-lab-network must be auto, ovn or bridge (got '#{arg}')"
+      exit 1
+    end
+    Print.info "KubeVirt lab networks : #{arg}"
+    options[:kubevirtlabnetwork] = arg
   # ESXi options
   when '--esxiuser'
     Print.info "ESXi Username : #{arg}"
@@ -961,6 +1140,10 @@ opts.each do |opt, arg|
   when '--no-parallel'
     Print.info "Will not build VMs in parallel"
     options[:noparallel] = true
+  when '--verbose'
+    Print.info "Verbose mode enabled: full Vagrant output will be displayed"
+    options[:verbose] = true
+    GemExec.verbose = true
   when '--retries'
     Print.info "Number of retries to build vms : #{arg}"
     options[:retries] = arg
@@ -1029,6 +1212,9 @@ when 'ovirt-post-build'
 
 when 'proxmox-post-build'
   proxmox_post_build(options, scenario, project_dir)
+
+when 'kubevirt-fetch-bases'
+  kubevirt_fetch_bases(options, scenario_given ? scenario : nil, project_dir)
 
 when 'test-scenario', 'test-module'
   test_command(ARGV[0], ARGV[1], scenario, project_dir, options)

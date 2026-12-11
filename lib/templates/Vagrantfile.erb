@@ -20,10 +20,19 @@
     provider = "proxmox"
   elsif @options.has_key?(:esxiuser) && @options.has_key?(:esxipass)
     provider = "esxi"
+  elsif !@options[:kubevirtnamespace].to_s.empty?
+    # KubeVirt: built by the vagrant-kubevirt plugin (README-KubeVirt.md)
+    provider = "kubevirt"
   end
 -%>
 
 VAGRANTFILE_API_VERSION = "2"
+<% if provider == "kubevirt" -%>
+
+# KubeVirt: needs the vagrant-kubevirt plugin (SecGen's fork, see README-KubeVirt.md), and
+# kubectl and virtctl on PATH. The guests are reached over the cluster API (virtctl), so no
+# network path into the lab is needed.
+<% end -%>
 <% if provider == "proxmox" -%>
 
 # The Proxmox password is not stored in this file. secgen.rb passes it to vagrant
@@ -149,7 +158,48 @@ end
       proxmox.selected_node = '<%= @options[:proxmoxnode] %>'
       proxmox.disable_adjust_forwarded_port = true
     end
+    # Disable default synced folder (SMB requires TTY on macOS; not needed for Proxmox)
+    <%= system.name %>.vm.synced_folder '.', '/vagrant', disabled: true
     # Proxmox provider end
+<%
+    when "kubevirt"
+      kv = @kubevirt_settings[system.name]
+%>
+    # KubeVirt provider begin
+    <%= system.name %>.vm.provider :kubevirt do |kv|
+      kv.namespace = '<%= @options[:kubevirtnamespace] %>'
+<%   unless @options[:kubevirtkubeconfig].to_s.empty? -%>
+      kv.kubeconfig = '<%= @options[:kubevirtkubeconfig] %>'
+<%   end -%>
+      kv.vm_name = '<%= kv['vm_name'] %>'
+      kv.cpus = <%= KubeVirtFunctions.cpus(@options) %>
+      kv.memory = <%= system.memory %>
+      # the root disk: a clone of the base's golden image
+      kv.clone_pvc = '<%= kv['golden_image'] %>'
+      kv.clone_namespace = '<%= KubeVirtFunctions.golden_namespace(@options) %>'
+      kv.disk_size = '<%= kv['disk_size'] %>'
+<%   if KubeVirtFunctions.storage_class(@options) -%>
+      kv.storage_class = '<%= KubeVirtFunctions.storage_class(@options) %>'
+<%   end -%>
+      # a masquerade guest reaches neither the cluster DNS nor the node's resolver
+      kv.dns_policy = 'None'
+      kv.dns_nameservers = <%= KubeVirtFunctions.dns_nameservers(@options).inspect %>
+      kv.placement = '<%= KubeVirtFunctions.placement(@options) %>'
+      kv.group = '<%= @options[:kubevirtnamespace] %>'
+      kv.network_backend = '<%= KubeVirtFunctions.lab_network_backend(@options) %>'
+      # for the cluster's NetworkPolicy: phase goes from provisioning to ready once provisioned
+      kv.labels = { 'app.kubernetes.io/part-of' => 'secgen', 'secgen.io/role' => 'lab-vm' }
+      kv.pod_labels = { 'app.kubernetes.io/part-of' => 'secgen', '<%= KubeVirtFunctions::LAB_VM_LABEL %>' => 'true',
+                        '<%= KubeVirtFunctions::LAB_ID_LABEL %>' => '<%= @options[:kubevirtnamespace] %>',
+                        '<%= KubeVirtFunctions::LAB_PHASE_LABEL %>' => '<%= KubeVirtFunctions::LAB_PHASE_PROVISIONING %>' }
+      kv.ready_labels = { '<%= KubeVirtFunctions::LAB_PHASE_LABEL %>' => '<%= KubeVirtFunctions::LAB_PHASE_READY %>' }
+    end
+    # the bases trust Vagrant's published insecure key
+    <%= system.name %>.ssh.username = 'vagrant'
+    <%= system.name %>.ssh.insert_key = false
+    # secgen_functions::mirror_url reads this fact (KVM guests would otherwise get Hacktivity's mirror)
+    <%= system.name %>.vm.provision 'shell', name: 'secgen_package_mirror', inline: "mkdir -p /etc/facter/facts.d && echo 'secgen_package_mirror=<%= KubeVirtFunctions.package_mirror(@options) %>' > /etc/facter/facts.d/secgen_package_mirror.txt"
+    # KubeVirt provider end
 <%
     when "esxi"
 %>
@@ -257,6 +307,15 @@ end
       <%= system.name %>.vm.box = 'dummy'
       <%= system.name %>.vm.box_url = 'https://github.com/myoung34/vagrant-ovirt4/blob/master/example_box/dummy.box?raw=true'
 
+      <% if selected_module.module_path_name.include?('bookworm') || selected_module.module_path_name.include?('kali') %>
+      # template lacks reliable vagrant insecure-key auth on Proxmox
+      # use password auth, then let Vagrant insert a key
+      <%= system.name %>.ssh.username = 'vagrant'
+      <%= system.name %>.ssh.password = 'vagrant'
+      <%= system.name %>.ssh.insert_key = true
+      <%= system.name %>.ssh.keys_only = false
+      <% end %>
+
       <% if selected_module.attributes['platform'].first.downcase != 'windows' %>
         # Set hostname for Linux systems (as an extra step on Proxmox)
         <%= system.name %>.vm.provision 'shell', inline: "hostname <%= system.get_hostname %> && echo <%= system.get_hostname %> > /etc/hostname && hostnamectl set-hostname <%= system.get_hostname %> || true && sed -i \"s/127.0.1.1.*/127.0.1.1\t<%= system.get_hostname %>/g\" /etc/hosts"
@@ -291,6 +350,14 @@ end
     <%= system.name %>.vm.box = "<%= selected_module.module_path_name %>"
     <%= system.name %>.vm.box_url = "<%= selected_module.attributes['url'].first %>"
 <%    end %>
+    <%# Fork additions: enable IOAPIC and host I/O cache on whichever storage controller exists in this box. %>
+    <%= system.name %>.vm.provider :virtualbox do |vb|
+      vb.customize ['modifyvm', :id, '--ioapic', 'on']
+    end
+    <%= system.name %>.trigger :before, :provision do |trigger|
+      trigger.name = "Enable VirtualBox host I/O cache"
+      trigger.run = {inline: "controller=\"$(VBoxManage showvminfo '#{system.name}' --machinereadable 2>/dev/null | grep -E '^storagecontrollername[0-9]+=' | head -1 | cut -d'\"' -f2)\"; [ -n \"$controller\" ] && VBoxManage storagectl '#{system.name}' --name \"$controller\" --hostiocache on 2>/dev/null || true"}
+    end
 <%
   end
 %>
@@ -363,6 +430,11 @@ end
     # ip_address_for_<%= system.name %>=<%= lookup_network_ip(selected_module) %>
 
 <%         end -%>
+<%       elsif provider == "kubevirt" -%>
+<%         if selected_module.attributes['type'].first == 'private_network' -%>
+    <%= system.name %>.vm.network :private_network, ip: "<%= lookup_network_ip(selected_module) %>", netmask: "<%= selected_module.received_inputs['subnet_mask']&.first || '255.255.255.0' %>", kubevirt__network_name: "<%= KubeVirtFunctions.network_name(lookup_network_vlan(selected_module)) %>"
+<%         end -%>
+# ip_address_for_<%= system.name %>=<%= lookup_network_ip(selected_module)%>
 <%       else # not windows or not ovirt -%>
     <%= system.name %>.vm.network :<%= selected_module.attributes['type'].first %>, ip: "<%= lookup_network_ip(selected_module)%>"
 <%       # Below string is used within testing, do not delete. -%>

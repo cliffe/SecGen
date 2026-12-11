@@ -12,7 +12,7 @@ define secgen_functions::install_setuid_root_binary (
 ) {
 
   ensure_packages('build-essential')
-  ensure_packages('gcc-multilib')
+  ensure_packages(secgen_functions::multilib_packages())
 
   if $account {
     $username = $account['username']
@@ -51,7 +51,7 @@ define secgen_functions::install_setuid_root_binary (
   exec { "gcc_$challenge_name-$compile_directory":
     cwd     => $compile_directory,
     command => "/usr/bin/make",
-    require => [File["create_$compile_directory"], Package['build-essential', 'gcc-multilib']]
+    require => [File["create_$compile_directory"], Package['build-essential']]
   }
 
   # Move the compiled binary into the challenge directory

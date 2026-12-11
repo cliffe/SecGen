@@ -25,6 +25,8 @@
        Ghidra on the same VM. On the 4096 MB SecGen gives a VM by default the second JVM is killed before it
        reports its version, and REA then declares the Ghidra provider unavailable. -->
   <memory_required>8192</memory_required>
+  <!-- amd64 only: needs ghidra (x86_64 only) -->
+  <arch>amd64</arch>
 
   <read_fact>rea_version</read_fact>
   <!-- How long REA waits for Ghidra to come up (REA_GHIDRA_STARTUP_TIMEOUT_MS) -->

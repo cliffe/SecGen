@@ -6,8 +6,13 @@ class ebpf_tracing::install {
   Exec { path => ['/bin', '/usr/bin', '/sbin', '/usr/sbin'] }
 
   $version = 'v0.23.2'
-  $archive = "tracee-x86_64.${version}.tar.gz"
-  $sha256  = '6a3f2cdc5023bc833d261cf4e3d84ff258b24a8b313f8f20438f0b04842060fa'
+  if $facts['os']['architecture'] =~ /^(arm64|aarch64)$/ {
+    $archive = "tracee-aarch64.${version}.tar.gz"
+    $sha256  = '8897f3b1879afafe7c5205c45d755be7789a7c01d0a0e894ba7c4b0fa499d2d6'
+  } else {
+    $archive = "tracee-x86_64.${version}.tar.gz"
+    $sha256  = '6a3f2cdc5023bc833d261cf4e3d84ff258b24a8b313f8f20438f0b04842060fa'
+  }
 
   ensure_packages(['bpftrace', 'wget', 'libelf1', 'zlib1g'])
 

@@ -145,6 +145,65 @@ upstream; the long-term plan is to move the Buster labs to Bookworm.)
 `--kubevirt-no-fetch-bases` turns the automatic fetch off. An upload that never finished (its
 DataVolume not `Succeeded`) is reported rather than fetched over: delete it to fetch it again.
 
+### arm64 labs
+
+`--kubevirt-arch arm64` builds a lab of arm64 guests, which run on the cluster's arm64 nodes
+(KubeVirt's `spec.architecture` pins them; on TinyMM those are the two DGX Sparks). The guests
+boot UEFI (no Secure Boot) on the `virt` machine type. Those nodes carry a `harryslab.io/gpu`
+NoSchedule taint, which arm64 lab VMs and builders tolerate (`--kubevirt-arm64-toleration`
+changes it). KubeVirt's `virt-handler` has to run there too: TinyMM's gitops adds the toleration to
+the KubeVirt CR (`resources/kubevirt/kubevirt-cr-patch.yaml`).
+
+The project records its architecture (`kubevirt_test_context.json`), so `build-vms`, `test` and
+`kubevirt-delete` on it need no `--kubevirt-arch`.
+
+**What an arm64 lab can use.** Only these bases have an arm64 golden image
+(`<kubevirt_arm64_image>`):
+
+| base | arm64 golden image | from |
+|---|---|---|
+| `debian_bookworm_desktop_kde` | `secgen-base-bookworm-desktop-kde-arm64` | Debian's bookworm genericcloud arm64 qcow2 |
+| `kali_light_msf` | `secgen-base-kali-light-msf-arm64` | Kali's genericcloud arm64 image (`.tar.xz`) |
+| `kali_licensed_tools` | the same (the licensed tools are not on it, as on VirtualBox) | |
+
+The resolver leaves out every other base, and every module marked
+`<arch>amd64</arch>` in its `secgen_metadata.xml` (the module's architectures; none means any).
+These are x86-only: 32-bit x86 teaching content (`simple_bof`, `metactf`, the DEF CON
+reversing binaries), and modules that bundle x86 binaries with no arm64 equivalent (Ghidra and
+what needs it, CouchDB, Erlang/OTP, GitLab 13, AdoptOpenJDK 8, Labtainers, the Adore rootkit
+binaries, the qemu devbox). A scenario that names one stops with "no module matches".
+
+Modules that ship or download a binary pick the guest's (`$facts['os']['architecture']`): the
+sudo downgrades (Debian's own arm64 builds of the same versions are in `files/`), UPX and radare2,
+tracee, ergo, Go and the kernel headers. `gcc-multilib` (for `-m32`) exists on amd64 only:
+`secgen_functions::multilib_packages()` is it on amd64 and nothing elsewhere, and modules that
+build old autotools sources (proftpd 1.3.3c, bash 4.1, Unreal 3.2) refresh their
+`config.guess`/`config.sub` on arm64 (`secgen_functions::refresh_config_scripts`), whose 2008-era
+copies do not know aarch64.
+
+**Golden images.** A missing arm64 golden image is derived from the distribution's cloud image
+(`<kubevirt_arm64_source>`, verified against `<kubevirt_arm64_source_checksum>`; a Kali `.tar.xz`
+holds a 25 GiB sparse `disk.raw`, converted to qcow2 before the upload). The builder VM is arm64
+too, so it runs on the arm64 nodes, with cloud-init creating the `vagrant` user (Vagrant's
+insecure keys, passwordless sudo). The base's `<kubevirt_arm64_overlay>` (the same
+`scripts/vagrant-base-update/overlay/` desktop defaults the VirtualBox boxes get) is copied over
+`/`, and `<kubevirt_arm64_derive_script>` runs as root:
+
+- `lib/resources/kubevirt/derive/bookworm_kde_arm64.sh`: Debian's arm64 kernel (the cloud one
+  has no virtio-gpu or input drivers), KDE, Debian's Puppet, ifupdown DHCP on the first NIC
+- `lib/resources/kubevirt/derive/kali_light_arm64.sh`: XFCE, Metasploit, Puppet 7 from Puppet's
+  bullseye repo pinned over Kali's OpenVox 9 (as the amd64 box does), `rw` on the kernel command
+  line, NetworkManager
+
+Both install GRUB at the removable-media path as well (KubeVirt's arm64 UEFI has no persistent
+NVRAM) and remove cloud-init. Then, as for Buster, SecGen reboots the builder and checks it,
+and clones its disk into the golden image. Fetch them ahead of a lab (an hour or so each, the
+desktop install most of it):
+
+```bash
+ruby secgen.rb --kubevirt-namespace any --kubevirt-arch arm64 kubevirt-fetch-bases
+```
+
 ### By hand
 
 To create one yourself, upload the base's disk image as a PVC (ordinary CDI usage):
@@ -217,6 +276,10 @@ grant you - in that case create the namespace, quota and binding yourself.
 --kubevirt-placement [placement]   spread (default), compact, or a node name
 --kubevirt-lab-network [backend]   ovn, bridge, or auto (default: ovn if the cluster serves
                                    the kubeovn.io API, otherwise bridge)
+--kubevirt-arch [arch]             the guests' CPU architecture: amd64 (default) or arm64
+                                   (see arm64 labs below)
+--kubevirt-arm64-toleration [k[=v],...]  NoSchedule taints arm64 lab VMs tolerate (default
+                                   harryslab.io/gpu; 'none' for none)
 ```
 
 No lab gets an interface on a scenario network without Multus, and SecGen says so if the

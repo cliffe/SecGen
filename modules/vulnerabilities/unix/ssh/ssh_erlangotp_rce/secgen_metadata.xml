@@ -40,6 +40,8 @@
   <software_name>erlang</software_name>
   <software_license>Apache-2.0</software_license>
 
+  <!-- amd64 only: bundled amd64 Erlang/OTP build -->
+  <arch>amd64</arch>
   <hint>Erlang/OTP SSH server running on a non-standard high port (default 2222)</hint>
   <solution>Erlang/OTP SSH is vulnerable to pre-authentication RCE. Exploit via metasploit module (linux/ssh/ssh_erlangotp_rce).</solution>
 

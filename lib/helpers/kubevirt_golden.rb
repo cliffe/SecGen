@@ -27,6 +27,10 @@ require_relative 'constants'
 # the box is uploaded as above, booted in a builder VM, the script run in it as root, and the
 # builder's disk cloned into the golden image.
 #
+# An arm64 lab's golden images come from distribution cloud images instead (see cloud_reference):
+# the cloud image is uploaded, booted on an arm64 node with cloud-init creating the vagrant user,
+# and a derive script turns it into the base, as above.
+#
 # Needs curl, tar and qemu-img where SecGen runs (the KubeVirt development container,
 # docker/Dockerfile.dev, has them all), and cluster access to the golden namespace and cdi.
 class KubeVirtGolden
@@ -60,6 +64,16 @@ class KubeVirtGolden
   DERIVE_GUEST_PGREP = 'bash /tmp/[s]ecgen-derive.sh'
   DIGESTS = { 'sha256' => Digest::SHA256, 'sha512' => Digest::SHA512, 'sha384' => Digest::SHA384,
               'sha1' => Digest::SHA1, 'md5' => Digest::MD5 }.freeze
+
+  # The public halves of lib/resources/kubevirt/vagrant_insecure_key{,_rsa} (Vagrant's published
+  # insecure keys): a cloud image builder's vagrant user takes both
+  VAGRANT_INSECURE_PUBLIC_KEYS = [
+    'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIN1YdxBpNlzxDqfJyw/QKow1F+wvG9hXGoqiysfJOn5Y vagrant insecure public key',
+    'ssh-rsa AAAAB3NzaC1yc2EAAAABIwAAAQEA6NF8iallvQVp22WDkTkyrtvp9eWW6A8YVr+kz4TjGYe7gHzIw+niNltGEFHzD8+v1I2YJ6oXevct1YeS0o9HZyN1Q9qgCgzUFtdOKLv6IedplqoPkcmF0aYet2PkEDo3MlTBckFXPITAMzF8dJSIFo9D8HfdOV0IAdx4O7PtixWKn5y2hMNG0zQPyUecp4pzC6kivAIhyfHilFR61RGL+GPXQ2MWZWFYbAGjyiYJnAmCP3NOTd0jMZEnDkbUvxhMmBYSdETk1rRgm+R4LOzFUGaHqHDLKLX+FIPKcF96hrucXzcWyLbIbEgE98OHlnVYCzRdK8jlqm8tehUc9c9WhQ== vagrant insecure public key'
+  ].freeze
+
+  # A derived image's builder VM size when the base names none (a cloud image is ~3 GiB)
+  DEFAULT_CLOUD_DISK_SIZE = '40Gi'
 
   def self.box_cache_dir
     dir = ENV['SECGEN_BOX_CACHE'].to_s
@@ -102,6 +116,29 @@ class KubeVirtGolden
       'not_fetchable' => not_fetchable }
   end
 
+  # What a base module says about its golden image for `arch` from a cloud image (no network
+  # access): {'kind' => 'cloud', 'arch', 'module_path', 'url', 'checksum_type', 'checksum',
+  # 'derive_script', 'disk_size', 'overlay', 'not_fetchable'}, or nil when it names no source.
+  def self.cloud_reference(base_module, arch)
+    attrs = base_module.attributes
+    get = ->(name) { (attrs["kubevirt_#{arch}_#{name}"] || []).first.to_s.strip }
+    url = get.call('source')
+    return nil unless url.match?(%r{\Ahttps?://}i)
+
+    checksum_type, checksum = get.call('source_checksum').split(':', 2)
+    derive_script = get.call('derive_script')
+    not_fetchable = if derive_script.empty?
+                      "it names no <kubevirt_#{arch}_derive_script> to turn the cloud image into the base"
+                    elsif checksum.to_s.empty?
+                      "its cloud image has no <kubevirt_#{arch}_source_checksum> (type:hex)"
+                    end
+    disk_size = get.call('disk_size')
+    { 'kind' => 'cloud', 'arch' => arch, 'module_path' => base_module.module_path, 'url' => url,
+      'checksum_type' => checksum_type.to_s.downcase, 'checksum' => checksum.to_s.downcase,
+      'derive_script' => derive_script, 'disk_size' => disk_size.empty? ? DEFAULT_CLOUD_DISK_SIZE : disk_size,
+      'overlay' => get.call('overlay'), 'not_fetchable' => not_fetchable }
+  end
+
   # The box to download for a reference: {'url', 'checksum_type', 'checksum', 'box', 'version'}.
   # A catalog URL is resolved to the reference's version (or its newest, when the base pins none).
   def self.resolve(reference)
@@ -137,7 +174,7 @@ class KubeVirtGolden
   # Fetch the box behind `reference` and upload it as golden image `image` in `namespace`, or
   # derive the image from it when the reference names a derive script. `nameservers` is the
   # builder VM's DNS (as for lab VMs: the pod network's resolver is unreachable from a guest).
-  def self.fetch(image, namespace, reference, transport, nameservers: ['1.1.1.1'])
+  def self.fetch(image, namespace, reference, transport, nameservers: ['1.1.1.1'], tolerations: [])
     unless reference['not_fetchable'].to_s.empty?
       raise FetchError, "#{namespace}/#{image} is not fetched automatically: #{reference['not_fetchable']}. " \
                         "Prepare it by hand (see 'Preparing golden images' in README-KubeVirt.md)"
@@ -155,7 +192,7 @@ class KubeVirtGolden
       fetch_box(image, namespace, reference, transport)
       Print.std "  #{namespace}/#{image} is ready"
     else
-      derive(image, namespace, reference, transport, nameservers)
+      derive(image, namespace, reference, transport, nameservers, tolerations)
     end
   end
 
@@ -166,7 +203,8 @@ class KubeVirtGolden
   #      then reboot it and check SecGen's own key logs in
   #   4. stop it and clone its disk into <image>; delete the builder and the source
   # A failed script leaves the builder VM for inspection; the next attempt starts afresh.
-  def self.derive(image, namespace, reference, transport, nameservers)
+  def self.derive(image, namespace, reference, transport, nameservers, tolerations = [])
+    cloud = reference['kind'] == 'cloud'
     script = File.expand_path(reference['derive_script'], ROOT_DIR)
     raise FetchError, "the derive script #{script} (#{reference['module_path']}) does not exist" unless File.file?(script)
 
@@ -178,25 +216,32 @@ class KubeVirtGolden
 
     source = "#{image}-derive-src"
     builder = "#{image}-derive"
+    overlay = reference['overlay'].to_s.empty? ? nil : File.expand_path(reference['overlay'], ROOT_DIR)
+    raise FetchError, "the overlay #{overlay} (#{reference['module_path']}) is not a directory" if overlay && !File.directory?(overlay)
+
     Print.info "KubeVirt: deriving golden image #{namespace}/#{image} (#{reference['module_path']}) by " \
-               "running #{reference['derive_script']} in its stand-in box"
+               "running #{reference['derive_script']} in #{cloud ? "its #{reference['arch']} cloud image" : 'its stand-in box'}"
     kube = ->(args, timeout: 120) { transport.kubectl(args + ['--namespace', namespace], false, timeout: timeout) }
     kube.call(['delete', 'vm', builder, '--ignore-not-found', '--wait=true'], timeout: 300)
     kube.call(['delete', 'dv', "#{builder}-root", source, '--ignore-not-found', '--wait=true'], timeout: 300)
 
-    fetch_box(source, namespace, reference, transport)
+    cloud ? fetch_cloud_image(source, namespace, reference, transport) : fetch_box(source, namespace, reference, transport)
     source_size = kube.call(['get', 'pvc', source, '-o', 'jsonpath={.status.capacity.storage}']).strip
 
-    Print.std "  booting builder VM #{namespace}/#{builder}"
+    Print.std "  booting builder VM #{namespace}/#{builder}#{cloud ? " (#{reference['arch']})" : ''}"
     transport.kubectl(['apply', '--namespace', namespace, '-f', '-'], false,
-                      stdin_data: builder_manifest(builder, namespace, source, source_size, nameservers))
-    rsa_key = transport.usable_key(DERIVE_SSH_KEY)
-    guest = ->(command, key: rsa_key, timeout: 300) { builder_ssh(transport, namespace, builder, key, command, timeout) }
+                      stdin_data: builder_manifest(builder, namespace, source, source_size, nameservers,
+                                                   cloud ? reference : nil, tolerations))
+    # A stand-in box only takes the RSA insecure key; cloud-init gives the cloud image's vagrant
+    # user both halves
+    login_key = cloud ? default_key : transport.usable_key(DERIVE_SSH_KEY)
+    guest = ->(command, key: login_key, timeout: 300) { builder_ssh(transport, namespace, builder, key, command, timeout) }
     wait_for_ssh(transport, guest, builder)
+    copy_overlay(transport, namespace, builder, login_key, guest, overlay) if overlay
 
     Print.std "  running #{File.basename(script)} in the builder (a dist-upgrade: this can take an hour)"
     transport.run_cli(transport.virtctl_cmd,
-                      ['--namespace', namespace, 'scp'] + builder_ssh_args(rsa_key) +
+                      ['--namespace', namespace, 'scp'] + builder_ssh_args(login_key) +
                         [script, "vagrant@vm/#{builder}:#{DERIVE_GUEST_SCRIPT}"], timeout: 300)
     # The status is written to a temporary file and renamed, so a poll never reads it half-written
     guest.call("sudo rm -f #{DERIVE_GUEST_RC} #{DERIVE_GUEST_RC}.tmp && " \
@@ -228,7 +273,7 @@ class KubeVirtGolden
     rescue KubeVirt::TransportError
       false
     end
-    Print.std "  derived: Debian #{guest.call('cat /etc/debian_version', key: secgen_key).strip}"
+    Print.std "  derived: #{guest.call('. /etc/os-release; echo \"$PRETTY_NAME ($(uname -m))\"', key: secgen_key).strip}"
 
     Print.std "  cloning the builder's disk into #{namespace}/#{image}"
     transport.run_cli(transport.virtctl_cmd, ['--namespace', namespace, 'stop', builder], timeout: 120)
@@ -255,6 +300,75 @@ class KubeVirtGolden
     kube.call(['delete', 'vm', builder, '--wait=true'], timeout: 300)
     kube.call(['delete', 'dv', source, '--ignore-not-found'], timeout: 300)
     Print.std "  #{namespace}/#{image} is ready"
+  end
+
+  # Copy a directory's contents over / in the builder (as root, owned by root)
+  def self.copy_overlay(transport, namespace, builder, key, guest, overlay)
+    Print.std "  copying #{overlay.delete_prefix("#{ROOT_DIR}/")} over / in the builder"
+    Dir.mktmpdir('secgen-overlay-') do |tmp|
+      archive = File.join(tmp, 'overlay.tar.gz')
+      run!(['tar', '-czf', archive, '--owner=0', '--group=0', '-C', overlay, '.'])
+      transport.run_cli(transport.virtctl_cmd,
+                        ['--namespace', namespace, 'scp'] + builder_ssh_args(key) +
+                          [archive, "vagrant@vm/#{builder}:/tmp/secgen-overlay.tar.gz"], timeout: 300)
+    end
+    guest.call('sudo tar -xzf /tmp/secgen-overlay.tar.gz -C / --no-same-owner --no-overwrite-dir && rm -f /tmp/secgen-overlay.tar.gz')
+  end
+
+  # Download a cloud image, verify it, and upload it as PVC `pvc`, the disk grown to the
+  # reference's disk_size (the guest grows its root filesystem on first boot). A .tar.xz (Kali's
+  # cloud images) holds a raw disk, converted to qcow2 to keep the upload small.
+  def self.fetch_cloud_image(pvc, namespace, reference, transport)
+    source = { 'url' => reference['url'], 'checksum_type' => reference['checksum_type'], 'checksum' => reference['checksum'] }
+    Print.std "  cloud image: #{File.basename(URI(source['url']).path)}"
+    file = download(source)
+    gib = disk_size_gib(reference['disk_size'])
+    if file.end_with?('.qcow2', '.img')
+      upload(transport, namespace, pvc, file, gib)
+    else
+      Dir.mktmpdir('secgen-golden-', File.dirname(file)) do |tmp|
+        Print.std '  extracting the disk'
+        run!(['tar', '-xf', file, '-C', tmp])
+        disk = Dir.glob(File.join(tmp, '**', '*.{raw,img,qcow2}')).first
+        raise FetchError, "#{File.basename(file)} holds no disk image (.raw, .img or .qcow2)" if disk.nil?
+
+        qcow2 = File.join(tmp, 'disk.qcow2')
+        Print.std "  converting #{File.basename(disk)} to qcow2"
+        run!(['qemu-img', 'convert', '-O', 'qcow2', disk, qcow2])
+        File.delete(disk)
+        upload(transport, namespace, pvc, qcow2, gib)
+      end
+    end
+    Print.std "  uploaded (the image is kept in #{File.dirname(file)} for next time)"
+  end
+
+  # '40Gi' / '40G' / '40' -> 40
+  def self.disk_size_gib(size)
+    match = size.to_s.strip.match(/\A(\d+)\s*(Gi|G)?\z/)
+    raise FetchError, "disk size '#{size}' is not a whole number of GiB (e.g. 40Gi)" if match.nil?
+
+    match[1].to_i
+  end
+
+  # cloud-init user data for a cloud image builder: the vagrant user (passwordless sudo,
+  # password vagrant, Vagrant's insecure keys), and nothing else; the derive script does the rest
+  def self.cloud_user_data
+    pubs = VAGRANT_INSECURE_PUBLIC_KEYS
+    <<~USERDATA
+      #cloud-config
+      users:
+        - name: vagrant
+          shell: /bin/bash
+          groups: [sudo]
+          sudo: ALL=(ALL) NOPASSWD:ALL
+          lock_passwd: false
+          plain_text_passwd: vagrant
+          ssh_authorized_keys:
+      #{pubs.map { |k| "      - #{k}" }.join("\n")}
+      ssh_pwauth: false
+      package_update: false
+      package_upgrade: false
+    USERDATA
   end
 
   # The public half of a private key (ssh-keygen -y): key type and data only, no comment
@@ -329,7 +443,29 @@ class KubeVirtGolden
     end
   end
 
-  def self.builder_manifest(builder, namespace, source, size, nameservers)
+  # `cloud`: the cloud reference for a cloud image builder (its architecture, cloud-init), or nil
+  # for a stand-in box (amd64, its NIC at VirtualBox's slot)
+  def self.builder_manifest(builder, namespace, source, size, nameservers, cloud = nil, tolerations = [])
+    arm64 = cloud && cloud['arch'] == 'arm64'
+    interface = { 'name' => 'default', 'masquerade' => {} }
+    interface['pciAddress'] = DERIVE_PCI_ADDRESS unless cloud
+    volumes = [{ 'name' => 'root', 'dataVolume' => { 'name' => "#{builder}-root" } }]
+    disks = [{ 'name' => 'root', 'disk' => { 'bus' => 'virtio' } }]
+    if cloud
+      volumes << { 'name' => 'cloudinit', 'cloudInitNoCloud' => { 'userData' => cloud_user_data } }
+      disks << { 'name' => 'cloudinit', 'disk' => { 'bus' => 'virtio' } }
+    end
+    # a cloud image builder installs a desktop: more memory than a stand-in's dist-upgrade
+    domain = { 'machine' => { 'type' => arm64 ? 'virt' : 'q35' }, 'cpu' => { 'cores' => cloud ? 4 : 2 },
+               'memory' => { 'guest' => cloud ? '8192Mi' : '2048Mi' },
+               'devices' => { 'disks' => disks, 'interfaces' => [interface] } }
+    domain['firmware'] = { 'bootloader' => { 'efi' => { 'secureBoot' => false } } } if arm64
+    pod_spec = { 'dnsPolicy' => 'None', 'dnsConfig' => { 'nameservers' => nameservers },
+                 'domain' => domain, 'networks' => [{ 'name' => 'default', 'pod' => {} }], 'volumes' => volumes }
+    if cloud
+      pod_spec['architecture'] = cloud['arch']
+      pod_spec['tolerations'] = tolerations unless tolerations.empty?
+    end
     { 'apiVersion' => 'kubevirt.io/v1', 'kind' => 'VirtualMachine',
       'metadata' => { 'name' => builder, 'labels' => { 'app.kubernetes.io/part-of' => 'secgen', 'secgen.io/role' => 'derive' } },
       'spec' => {
@@ -340,16 +476,7 @@ class KubeVirtGolden
                                                                'resources' => { 'requests' => { 'storage' => size } } } } }],
         'template' => {
           'metadata' => { 'labels' => { 'kubevirt.io/domain' => builder, 'app.kubernetes.io/part-of' => 'secgen' } },
-          'spec' => {
-            'dnsPolicy' => 'None', 'dnsConfig' => { 'nameservers' => nameservers },
-            'domain' => {
-              'machine' => { 'type' => 'q35' }, 'cpu' => { 'cores' => 2 }, 'memory' => { 'guest' => '2048Mi' },
-              'devices' => { 'disks' => [{ 'name' => 'root', 'disk' => { 'bus' => 'virtio' } }],
-                             'interfaces' => [{ 'name' => 'default', 'masquerade' => {}, 'pciAddress' => DERIVE_PCI_ADDRESS }] }
-            },
-            'networks' => [{ 'name' => 'default', 'pod' => {} }],
-            'volumes' => [{ 'name' => 'root', 'dataVolume' => { 'name' => "#{builder}-root" } }]
-          }
+          'spec' => pod_spec
         }
       } }.to_json
   end
@@ -364,7 +491,7 @@ class KubeVirtGolden
                   'storage' => { 'accessModes' => ['ReadWriteOnce'], 'resources' => { 'requests' => { 'storage' => size } } } } }.to_json
   end
   private_class_method :public_key, :builder_ssh_args, :builder_ssh, :wait_for_ssh, :wait_for_script,
-                       :builder_manifest, :golden_clone_manifest
+                       :builder_manifest, :golden_clone_manifest, :copy_overlay, :cloud_user_data
 
   # Download the box behind `reference` and upload its disk as PVC `image` in `namespace`.
   def self.fetch_box(image, namespace, reference, transport)

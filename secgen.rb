@@ -142,6 +142,14 @@ def usage
                          logical switches that span every node, so a lab may spread over the
                          cluster), 'bridge' (node-local Linux bridges; keep the lab on one node), or
                          'auto' (default: ovn when the cluster serves the kubeovn.io API).
+   --kubevirt-arch [arch]: The guests' CPU architecture: 'amd64' (default) or 'arm64'. An arm64
+                         lab picks only bases with an arm64 golden image (<kubevirt_arm64_image>:
+                         Bookworm KDE and Kali) and modules that run on arm64 (not marked
+                         <arch>amd64</arch>), and its VMs run on the cluster's arm64 nodes.
+                         See 'arm64 labs' in README-KubeVirt.md.
+   --kubevirt-arm64-toleration [key[=value],...]: The NoSchedule taints arm64 lab VMs tolerate
+                         (default harryslab.io/gpu, the taint on TinyMM's arm64 nodes; 'none':
+                         no tolerations).
    COMMANDS:
    run, r: Builds project and then builds the VMs
    build-project, p: Builds project (vagrant and puppet config), but does not build VMs
@@ -185,6 +193,10 @@ def resolve_systems(scenario, options)
   Print.std "#{systems.size} system(s) specified"
 
   all_available_modules = ModuleReader.get_all_available_modules
+  # an arm64 KubeVirt lab only picks bases with an arm64 golden image, and modules that run on arm64
+  if KubeVirtFunctions.provider_kubevirt?(options)
+    all_available_modules = KubeVirtFunctions.filter_modules_for_arch(all_available_modules, options)
+  end
 
   Print.info 'Pre-resolving network modules...'
   systems.each do |system|
@@ -508,6 +520,7 @@ def kubevirt_fetch_bases(options, scenario, project_dir)
           else
             ModuleReader.read_bases
           end
+  bases = KubeVirtFunctions.filter_modules_for_arch(bases, options) if bases
   if bases.nil?
     KubeVirtFunctions.fetch_project_bases(project_dir, options)
   else
@@ -903,6 +916,8 @@ opts = GetoptLong.new(
     ['--kubevirt-no-fetch-bases', GetoptLong::NO_ARGUMENT],
     ['--kubevirt-placement', GetoptLong::REQUIRED_ARGUMENT],
     ['--kubevirt-lab-network', GetoptLong::REQUIRED_ARGUMENT],
+    ['--kubevirt-arch', GetoptLong::REQUIRED_ARGUMENT],
+    ['--kubevirt-arm64-toleration', GetoptLong::REQUIRED_ARGUMENT],
     ['--esxiuser', GetoptLong::REQUIRED_ARGUMENT],
     ['--esxipass', GetoptLong::REQUIRED_ARGUMENT],
     ['--esxi-hostname', GetoptLong::REQUIRED_ARGUMENT],
@@ -1093,6 +1108,18 @@ opts.each do |opt, arg|
     end
     Print.info "KubeVirt lab networks : #{arg}"
     options[:kubevirtlabnetwork] = arg
+  when '--kubevirt-arch'
+    options[:kubevirtarch] = arg
+    begin
+      options[:kubevirtarch] = KubeVirtFunctions.arch(options)
+    rescue KubeVirtFunctions::BuildError => e
+      Print.err e.message
+      exit 1
+    end
+    Print.info "KubeVirt guest architecture : #{options[:kubevirtarch]}"
+  when '--kubevirt-arm64-toleration'
+    Print.info "KubeVirt arm64 tolerations : #{arg}"
+    options[:kubevirtarm64toleration] = arg
   # ESXi options
   when '--esxiuser'
     Print.info "ESXi Username : #{arg}"

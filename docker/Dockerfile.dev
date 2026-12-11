@@ -18,7 +18,8 @@ ARG VAGRANT_VERSION=latest
 # The vagrant-kubevirt plugin: a commit (or branch/tag) of this repo, pinned so the image is
 # rebuilt (docker/secgen-dev.sh tags it by a hash of this file) when it moves
 ARG VAGRANT_KUBEVIRT_REPO=https://github.com/mission-deny-the-mission/vagrant-kubevirt
-ARG VAGRANT_KUBEVIRT_REF=1051898255ebeb144b14c41855e961592fbbf4fd
+# (feat/arm64: arm64 guests, i.e. architecture, node_selector, tolerations)
+ARG VAGRANT_KUBEVIRT_REF=bb66018e51593950c578e805f212227247b8ca55
 # Set by BuildKit (amd64, arm64); falls back to the build machine's architecture
 ARG TARGETARCH
 

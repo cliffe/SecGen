@@ -59,6 +59,14 @@ class KubeVirtFunctions
   # 'spread' (the default) lets a lab bigger than any one node's free memory still build;
   # 'compact' keeps a lab on one node. Anything else is a node name.
   DEFAULT_PLACEMENT = 'spread'
+
+  # Guest architectures. A lab is built for one (--kubevirt-arch, default amd64); for arm64 the
+  # resolver only picks bases with a <kubevirt_arm64_image> and modules whose <arch> allows it.
+  DEFAULT_ARCH = 'amd64'
+  ARCHES = %w[amd64 arm64].freeze
+  # The nodes arm64 guests run on (TinyMM: the Sparks) carry a NoSchedule taint for other work:
+  # arm64 VMs tolerate it. Override with --kubevirt-arm64-toleration key[=value] ('none': none).
+  DEFAULT_ARM64_TOLERATIONS = [{ 'key' => 'harryslab.io/gpu', 'operator' => 'Exists', 'effect' => 'NoSchedule' }].freeze
   LAB_NETWORK_BACKENDS = %w[auto ovn bridge].freeze
 
   # A bare ERB context for the namespace templates.
@@ -114,6 +122,13 @@ class KubeVirtFunctions
       options[:kubevirtkubeconfig] = context['kubeconfig']
       Print.info "KubeVirt kubeconfig : #{context['kubeconfig']} (from the project)"
     end
+    # Projects from before --kubevirt-arch are amd64
+    recorded_arch = context['arch'].to_s.empty? ? DEFAULT_ARCH : context['arch'].to_s
+    if options[:kubevirtarch].to_s.empty?
+      options[:kubevirtarch] = recorded_arch
+    elsif arch(options) != recorded_arch
+      raise BuildError, "this project was generated for #{recorded_arch}, not #{arch(options)}: drop --kubevirt-arch"
+    end
     true
   end
 
@@ -153,6 +168,61 @@ class KubeVirtFunctions
     value.empty? ? DEFAULT_PLACEMENT : value
   end
 
+  def self.arch(options)
+    value = options[:kubevirtarch].to_s.strip.downcase
+    value = 'arm64' if value == 'aarch64'
+    value = 'amd64' if value == 'x86_64'
+    return DEFAULT_ARCH if value.empty?
+    raise BuildError, "--kubevirt-arch must be one of #{ARCHES.join(', ')}, not '#{value}'" unless ARCHES.include?(value)
+
+    value
+  end
+
+  # The golden image attribute of a base for an architecture: amd64 <kubevirt_image>, arm64
+  # <kubevirt_arm64_image>
+  def self.image_attribute(arch)
+    arch == 'arm64' ? 'kubevirt_arm64_image' : 'kubevirt_image'
+  end
+
+  # Leave out the modules a lab of this architecture cannot use: bases without a golden image for
+  # it, and modules whose <arch> list (default: any) does not name it. Only arm64 labs filter:
+  # every base and module is amd64 already.
+  def self.filter_modules_for_arch(modules, options)
+    arch = self.arch(options)
+    return modules if arch == DEFAULT_ARCH
+
+    attribute = image_attribute(arch)
+    left_out = modules.select do |mod|
+      if mod.module_type == 'base'
+        (mod.attributes[attribute] || []).first.to_s.strip.empty?
+      else
+        arches = mod.attributes['arch'] || []
+        !arches.empty? && !arches.include?(arch)
+      end
+    end
+    bases = left_out.count { |mod| mod.module_type == 'base' }
+    Print.info "KubeVirt #{arch}: leaving out #{bases} base(s) with no #{arch} golden image and " \
+               "#{left_out.size - bases} module(s) marked for other architectures (<arch>)"
+    modules - left_out
+  end
+
+  # The tolerations an arm64 lab VM carries (Kubernetes toleration hashes)
+  def self.tolerations(options)
+    return [] unless arch(options) == 'arm64'
+
+    configured = options[:kubevirtarm64toleration].to_s.strip
+    return DEFAULT_ARM64_TOLERATIONS.map(&:dup) if configured.empty?
+    return [] if configured == 'none'
+
+    configured.split(',').map do |entry|
+      key, value = entry.strip.split('=', 2)
+      raise BuildError, "--kubevirt-arm64-toleration: '#{entry}' is not key[=value]" if key.to_s.empty?
+
+      value.nil? ? { 'key' => key, 'operator' => 'Exists', 'effect' => 'NoSchedule' }
+                 : { 'key' => key, 'operator' => 'Equal', 'value' => value, 'effect' => 'NoSchedule' }
+    end
+  end
+
   # 'auto' (the plugin picks ovn when the cluster serves kubeovn.io), 'ovn' or 'bridge'.
   def self.lab_network_backend(options)
     value = options[:kubevirtlabnetwork].to_s
@@ -189,16 +259,16 @@ class KubeVirtFunctions
     end
 
     transport = self.transport(options)
-    wanted = systems.to_h { |system| golden_image_and_reference(system) }
+    wanted = systems.to_h { |system| golden_image_and_reference(system, options) }
     ensure_golden_images(wanted, options, transport) if options[:kubevirtimagesize].to_s.empty?
 
     settings = systems.to_h do |system|
-      image = golden_image_for(system)
+      image = golden_image_for(system, options)
       [system.name, { 'vm_name' => vm_name(system.name), 'golden_image' => image,
                       'disk_size' => clone_size(image, options, transport) }]
     end
 
-    context = { 'namespace' => options[:kubevirtnamespace].to_s }
+    context = { 'namespace' => options[:kubevirtnamespace].to_s, 'arch' => arch(options) }
     kubeconfig = options[:kubevirtkubeconfig].to_s
     context['kubeconfig'] = kubeconfig unless kubeconfig.empty?
     File.write("#{out_dir}/#{TEST_CONTEXT_FILE}", JSON.pretty_generate(context))
@@ -206,25 +276,34 @@ class KubeVirtFunctions
   end
 
   # The golden image a system clones from, declared by its base module as
-  # <kubevirt_image>secgen-base-...</kubevirt_image>.
-  def self.golden_image_for(system)
+  # <kubevirt_image>secgen-base-...</kubevirt_image> (<kubevirt_arm64_image> for an arm64 lab).
+  def self.golden_image_for(system, options)
     base_module = system.module_selections.find { |mod| mod.module_type == 'base' }
     raise BuildError, "system '#{system.name}' has no base module: cannot resolve a KubeVirt image" if base_module.nil?
 
-    image = (base_module.attributes['kubevirt_image'] || []).first.to_s
+    attribute = image_attribute(arch(options))
+    image = (base_module.attributes[attribute] || []).first.to_s
     if image.empty?
-      raise BuildError, "base #{base_module.module_path} is not available on KubeVirt: add " \
-                        '<kubevirt_image>secgen-base-name</kubevirt_image> to its secgen_metadata.xml ' \
+      raise BuildError, "base #{base_module.module_path} is not available on KubeVirt #{arch(options)}: add " \
+                        "<#{attribute}>secgen-base-name</#{attribute}> to its secgen_metadata.xml " \
                         "(see 'Preparing golden images' in README-KubeVirt.md)"
     end
     image
   end
 
-  # [golden image, box reference]: the reference is nil when the base names no box.
-  def self.golden_image_and_reference(system)
-    image = golden_image_for(system)
+  # [golden image, reference]: where a missing golden image comes from (nil: nowhere).
+  def self.golden_image_and_reference(system, options)
+    image = golden_image_for(system, options)
     base_module = system.module_selections.find { |mod| mod.module_type == 'base' }
-    [image, KubeVirtGolden.box_reference(base_module)]
+    [image, reference_for(base_module, options)]
+  end
+
+  def self.reference_for(base_module, options)
+    if arch(options) == 'arm64'
+      KubeVirtGolden.cloud_reference(base_module, 'arm64')
+    else
+      KubeVirtGolden.box_reference(base_module)
+    end
   end
 
   # Fetch every golden image in `wanted` ({image => box reference or nil}) that the golden
@@ -248,7 +327,8 @@ class KubeVirtFunctions
                           "golden images' in README-KubeVirt.md)"
       end
       ensure_golden_namespace(transport, namespace)
-      KubeVirtGolden.fetch(image, namespace, reference, transport, nameservers: dns_nameservers(options))
+      KubeVirtGolden.fetch(image, namespace, reference, transport, nameservers: dns_nameservers(options),
+                                                                   tolerations: tolerations(options))
     end
   rescue KubeVirtGolden::FetchError, KubeVirt::TransportError => e
     raise BuildError, "cannot fetch a golden image: #{e.message}"
@@ -279,13 +359,14 @@ class KubeVirtFunctions
   # kubevirt-fetch-bases: fetch the golden images of these base modules (missing ones only).
   def self.fetch_bases(base_modules, options, all_bases: false)
     wanted = {}
+    attribute = image_attribute(arch(options))
     base_modules.each do |base|
-      image = (base.attributes['kubevirt_image'] || []).first.to_s
+      image = (base.attributes[attribute] || []).first.to_s
       next if image.empty?
 
-      wanted[image] ||= KubeVirtGolden.box_reference(base)
+      wanted[image] ||= reference_for(base, options)
     end
-    raise BuildError, 'none of these bases has a KubeVirt image (<kubevirt_image>)' if wanted.empty?
+    raise BuildError, "none of these bases has a KubeVirt #{arch(options)} image (<#{attribute}>)" if wanted.empty?
 
     transport = self.transport(options)
     namespace = golden_namespace(options)

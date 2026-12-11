@@ -187,6 +187,13 @@ end
       kv.placement = '<%= KubeVirtFunctions.placement(@options) %>'
       kv.group = '<%= @options[:kubevirtnamespace] %>'
       kv.network_backend = '<%= KubeVirtFunctions.lab_network_backend(@options) %>'
+<%   if KubeVirtFunctions.arch(@options) == 'arm64' -%>
+      # an arm64 guest (UEFI, the virt machine type) on the cluster's arm64 nodes
+      kv.architecture = 'arm64'
+<%     unless KubeVirtFunctions.tolerations(@options).empty? -%>
+      kv.tolerations = <%= KubeVirtFunctions.tolerations(@options).inspect %>
+<%     end -%>
+<%   end -%>
       # for the cluster's NetworkPolicy: phase goes from provisioning to ready once provisioned
       kv.labels = { 'app.kubernetes.io/part-of' => 'secgen', 'secgen.io/role' => 'lab-vm' }
       kv.pod_labels = { 'app.kubernetes.io/part-of' => 'secgen', '<%= KubeVirtFunctions::LAB_VM_LABEL %>' => 'true',

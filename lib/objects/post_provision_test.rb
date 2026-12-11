@@ -379,6 +379,12 @@ class PostProvisionTest
   # path to the host is needed. Only supported on Proxmox.
 
   # Does a sibling system by this name exist in the project?
+  # Is the guest x86-64? (arm64 guests lack multilib, -m32 and x86-only tooling)
+  def amd64?
+    @amd64 = run_command('uname -m')[:stdout].to_s.strip == 'x86_64' if @amd64.nil?
+    @amd64
+  end
+
   def system_present?(name)
     return File.exist?(other_proxmox_id_path(name)) if proxmox?
     File.directory?("#{get_project_path}/.vagrant/machines/#{name}")

@@ -20,6 +20,13 @@
   <vagrant_box_version>1.1.0</vagrant_box_version>
   <esxi_url>https://app.vagrantup.com/redwiz666/boxes/debian_stretch_desktop_kde/versions/1.0.0/providers/vmware.box</esxi_url>
   <kubevirt_image>secgen-base-bookworm-desktop-kde</kubevirt_image>
+  <!-- KubeVirt arm64: derived from Debian's bookworm cloud image (see README-KubeVirt.md) -->
+  <kubevirt_arm64_image>secgen-base-bookworm-desktop-kde-arm64</kubevirt_arm64_image>
+  <kubevirt_arm64_source>https://cloud.debian.org/images/cloud/bookworm/20261209-2687/debian-12-genericcloud-arm64-20261209-2687.qcow2</kubevirt_arm64_source>
+  <kubevirt_arm64_source_checksum>sha512:d0d422721265b17f46563cbf02f9ee0b58662619f6502dd4fb79933d7f67514ba6bea67f4c92461161e348a67d6c65892962cf20e59301455849d253922d5069</kubevirt_arm64_source_checksum>
+  <kubevirt_arm64_derive_script>lib/resources/kubevirt/derive/bookworm_kde_arm64.sh</kubevirt_arm64_derive_script>
+  <kubevirt_arm64_disk_size>40Gi</kubevirt_arm64_disk_size>
+  <kubevirt_arm64_overlay>scripts/vagrant-base-update/overlay/bookworm</kubevirt_arm64_overlay>
   <ovirt_template>buster_desktop_kde_20230615</ovirt_template>
   <proxmox_template>bookworm-desktop-kde-20260715</proxmox_template>
 

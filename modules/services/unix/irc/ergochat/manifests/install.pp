@@ -4,7 +4,8 @@ class ergochat::install {
   # those used by files/ircd.yaml (/etc/ergochat, /var/lib/ergochat,
   # /usr/share/ergochat/languages).
   $version = '2.19.1'
-  $archive = "ergo-${version}-linux-x86_64"
+  $ergo_arch = $facts['os']['architecture'] ? { /^(arm64|aarch64)$/ => 'arm64', default => 'x86_64' }
+  $archive = "ergo-${version}-linux-${ergo_arch}"
   $url     = "https://github.com/ergochat/ergo/releases/download/v${version}/${archive}.tar.gz"
 
   ensure_packages(['curl', 'ca-certificates', 'tar'])

@@ -54,8 +54,8 @@ server {
     # sending a byte, and a client that does not stream has nothing to show until it finishes.
     # nginx has no "off" for these, so they are set past any run we have measured; a client that
     # gives up closes the connection and frees its slot.
-    proxy_read_timeout 1d;
-    proxy_send_timeout 1d;
+    proxy_read_timeout 1h;
+    proxy_send_timeout 1h;
 
     # Only the endpoints an assistant needs, each matched exactly and with one method, and each sent upstream as a
     # fixed path, so nothing a client puts in the URL reaches the gateway (web UI, sign-up, admin, other APIs).

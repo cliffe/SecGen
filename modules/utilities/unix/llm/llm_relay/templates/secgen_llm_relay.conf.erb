@@ -50,8 +50,12 @@ server {
     # stream tokens as they arrive; slow models can take minutes to answer
     proxy_buffering off;
     proxy_cache off;
-    proxy_read_timeout 600s;
-    proxy_send_timeout 600s;
+    # no response timeout: a reasoning model can hold the connection for its whole run without
+    # sending a byte, and a client that does not stream has nothing to show until it finishes.
+    # nginx has no "off" for these, so they are set past any run we have measured; a client that
+    # gives up closes the connection and frees its slot.
+    proxy_read_timeout 1d;
+    proxy_send_timeout 1d;
 
     # Only the endpoints an assistant needs, each matched exactly and with one method, and each sent upstream as a
     # fixed path, so nothing a client puts in the URL reaches the gateway (web UI, sign-up, admin, other APIs).

@@ -12,6 +12,7 @@
   end
   # java.util.Properties: backslashes must be escaped; the JSON has no newlines
   providers_line = 'GhidrAssist.APIProviders=' + providers.to_json.gsub('\\') { '\\\\' }
+  # the first model given is the one GhidrAssist starts with
   selected_line = 'GhidrAssist.SelectedAPIProvider=' + (providers.first ? providers.first['name'] : '')
   sh_quote = lambda { |s| "'" + s.gsub("'") { "'\\''" } + "'" }
 -%>

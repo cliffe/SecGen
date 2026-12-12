@@ -41,9 +41,11 @@
   <default_input into="llm_api_key">
     <value>relay</value>
   </default_input>
+  <!-- the first model listed becomes the selected provider: fast answers in seconds,
+       which is where a student should start -->
   <default_input into="llm_models">
-    <value>smart</value>
     <value>fast</value>
+    <value>smart</value>
   </default_input>
 
   <!-- Kali only: the Debian bases ship the bundled Ghidra 11.1.2, and the Licensed Tools base has no JDK 21 -->

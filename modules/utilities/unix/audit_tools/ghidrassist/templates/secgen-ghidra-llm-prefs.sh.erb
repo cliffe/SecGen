@@ -6,7 +6,7 @@
   url = @llm_url.to_s
   url += '/' unless url.end_with?('/')   # GhidrAssist appends "chat/completions" directly
   providers = Array(@llm_models).reject { |m| m.to_s.empty? }.map do |model|
-    { 'name' => "Spark #{model}", 'type' => 'OPENAI_PLATFORM_API', 'model' => model, 'maxTokens' => 8192,
+    { 'name' => "Spark #{model}", 'type' => 'OPENAI_PLATFORM_API', 'model' => model, 'maxTokens' => 32768,
       'url' => url, 'key' => @llm_key.to_s, 'disableTlsVerification' => false, 'bypassProxy' => true,
       'timeout' => 300 }   # smart reasons before answering, so large functions can take minutes
   end

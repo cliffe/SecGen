@@ -79,7 +79,21 @@ class XmlScenarioGenerator
   end
 
   def insert_inputs_and_values(selected_module, xml)
+    forwarded = selected_module.forwarded_inputs
     selected_module.received_inputs.each do |key, value|
+      # inputs set by another module's <requires_with_params>: write what the module had before,
+      # so that a replay sets them again (rather than clashing with, or doubling, the result)
+      if forwarded.has_key?(key) && !forwarded[key]['contributions'].empty?
+        record = forwarded[key]
+        sources = record['contributions'].map { |c| c['source'] }.uniq.join(', ').gsub('--', '-')
+        if record['contributions'].any? { |c| !c['append'] }
+          xml.comment " #{key}: set by #{sources} (requires_with_params); not written, so a replay sets it again "
+          next
+        end
+        value = record['base']
+        next if value.empty?
+        xml.comment " #{key}: #{sources} append to these values (requires_with_params) "
+      end
       xml.input({"into" => key}) {
         value.each { |val|
           xml.value val

@@ -172,6 +172,28 @@ exec { 'clone theZoo':
 - `file_line` [30] to append/replace a line in an existing config (e.g. `~/.gdbinit`, `/etc/ssh/sshd_config`).
 - Use quoted string modes: `mode => '0755'`.
 
+## Changing another module's service (`<requires_with_params>`, drop-ins)
+
+A vulnerability that needs a setting of a service another module installs
+(listen address, `allow-transfer`, a pg_hba rule, a sudoers rule, a vhost)
+must not redeclare that service's class or `sed`/`file_line` the file the
+service renders. Pick one of three patterns; the full guide, with the per-file
+routes and the list-and-append rule for shared settings, is
+`references/changing-a-service.md`. Read it before writing such a module.
+
+| Need | Pattern |
+|---|---|
+| A value the service renders (port, listen address, `allow_transfer`, a feature switch) | `<requires_with_params>` sets the service's read_fact; add the read_fact to the service first if it has none |
+| Something the vulnerability adds (vhost, sudoers rule, SNMP community, sshd setting, file in a served directory) | its own file in a directory the software already includes |
+| Different software (backdoored tarball, pinned release) | ship it in the vulnerability; `defined()` hooks stay only where used today |
+
+No new in-place edits of another module's file: `sshd_config` → `sshd_config.d`,
+`/etc/sudoers` → `sudoers.d`, `apache2.conf` → `conf-enabled`, `pg_hba.conf` →
+a list read_fact on the postgresql service (add it first) that each
+vulnerability appends to. A new read_fact on a service
+defaults to what the service renders today, and settings several
+vulnerabilities may need are list read_facts that each one appends to.
+
 ## Ordering and uniqueness
 
 - `require =>` [383], `notify =>` [241], `before =>` [205], `->`/`~>` [133]. A `File` autorequires its managed parent directory and owner `User` - nothing else is automatic. `exec`s are **not** ordered after packages unless you say so.
@@ -242,3 +264,4 @@ Add to the debugging messages (§ above): `Could not resolve the dependencies` �
 - [ ] Titles unique within loops/defines; `create_directory` gets a unique `res`.
 - [ ] Leaks use `leak_files` with a unique `leaked_from`; then run `review-secgen-module`.
 - [ ] If the module requires Apache (`<software_name>apache</software_name>`), the `apache::vhost` has `priority => '05'` (prevents the dependency's own default vhost from taking precedence).
+- [ ] No redeclared service class and no `sed`/`file_line`/`>>` on a file another module renders; service settings go through `<requires_with_params>` or a drop-in file (`references/changing-a-service.md`).

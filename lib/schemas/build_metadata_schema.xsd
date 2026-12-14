@@ -81,6 +81,13 @@
           </xs:complexType>
         </xs:element>
 
+        <!-- like <requires>, but scenario-style: the child selects the required service or
+             utility by attribute, and each <input> sets one of its inputs from a <value> or
+             from one of this module's own read_facts (<input_fact>). append="true" adds to
+             the required module's values instead of replacing them.
+             See README-Modules-Metadata.md. -->
+        <xs:element name="requires_with_params" type="RequiresWithParamsType" minOccurs="0" maxOccurs="unbounded"/>
+
       </xs:sequence>
     </xs:complexType>
   </xs:element>
@@ -164,6 +171,34 @@
     <xs:attribute name="description" type="xs:string"/>
     <xs:attribute name="type" type="xs:string"/>
     <xs:attribute name='range' type='xs:string'/>
+  </xs:complexType>
+
+  <!-- <requires_with_params>: see the element's comment above -->
+  <xs:complexType name="RequiresWithParamsType">
+    <xs:choice minOccurs="1" maxOccurs="unbounded">
+      <xs:element name="service" type="RequiredWithParamsModuleType"/>
+      <xs:element name="utility" type="RequiredWithParamsModuleType"/>
+    </xs:choice>
+  </xs:complexType>
+
+  <xs:complexType name="RequiredWithParamsModuleType">
+    <xs:sequence>
+      <xs:element name="input" type="ForwardedInputType" minOccurs="0" maxOccurs="unbounded"/>
+    </xs:sequence>
+    <xs:attribute name="module_path" type="xs:string"/>
+    <xs:attribute name="name" type="xs:string"/>
+    <xs:attribute name="type" type="xs:string"/>
+    <xs:attribute name="platform" type="xs:string"/>
+    <xs:attribute name="software_name" type="xs:string"/>
+  </xs:complexType>
+
+  <xs:complexType name="ForwardedInputType">
+    <xs:choice minOccurs="1" maxOccurs="unbounded">
+      <xs:element name="value" type="xs:string"/>
+      <xs:element name="input_fact" type="xs:string"/>
+    </xs:choice>
+    <xs:attribute name="into" type="xs:string" use="required"/>
+    <xs:attribute name="append" type="xs:boolean" default="false"/>
   </xs:complexType>
 
 </xs:schema>

@@ -177,6 +177,36 @@ class ModuleReader < XMLReader
           (require[node.name] ||= []).push(node.content)
         }
         new_module.requires.push(require)
+        new_module.requires_params.push(nil)
+      end
+
+      # for each <requires_with_params>: each child selects one required service/utility
+      # scenario-style (by attribute) and sets some of its inputs (see README-Modules-Metadata.md)
+      own_read_facts = new_module.attributes['read_fact'] || []
+      doc.xpath("/#{module_type}/requires_with_params/*").each do |required_node|
+        require = {}
+        required_node.attributes.each do |name, attr|
+          require[name] = [attr.value] unless attr.value.to_s.empty?
+        end
+        inputs = []
+        required_node.xpath('input').each do |input_node|
+          into = input_node['into'].to_s.strip
+          append = %w[true 1].include?(input_node['append'].to_s.strip)
+          sources = input_node.elements.map { |source| [source.name.to_sym, source.name == 'input_fact' ? source.text.strip : source.text] }
+          sources.each do |kind, name|
+            if kind == :input_fact && !own_read_facts.include?(name)
+              Print.err "Module #{module_path}: <requires_with_params> <input into=\"#{into}\"> uses <input_fact>#{name}</input_fact>, which is not one of its read_facts"
+              exit 1
+            end
+          end
+          if !append && inputs.any? { |i| i['into'] == into && !i['append'] }
+            Print.err "Module #{module_path}: <requires_with_params> sets '#{into}' twice on #{required_node.name} #{require.inspect} (only one non-append input per key)"
+            exit 1
+          end
+          inputs.push('into' => into, 'append' => append, 'sources' => sources)
+        end
+        new_module.requires.push(require)
+        new_module.requires_params.push('module_type' => required_node.name, 'inputs' => inputs)
       end
 
       # for each CyBOK in the module -- we just store the xml node for later

@@ -1264,7 +1264,9 @@ class PostProvisionTest
     ip_address
   end
 
-  def get_json_inputs
+  # module_dir: another module on the same system, by directory name (e.g. a vulnerability
+  # reading the final inputs of the service it set up with <requires_with_params>)
+  def get_json_inputs(module_dir = File.basename(self.module_path))
     json_inputs_path = "#{File.expand_path('../', self.module_path)}/secgen_functions/files/json_inputs/*"
     json_inputs_files = Dir.glob(json_inputs_path)
     # Files are named "<module dir>_<30 hex chars>" (module_path_end in
@@ -1272,7 +1274,7 @@ class PostProvisionTest
     # substring test on module_name let "postgresql" pick up
     # "postgresql_copy_rce_..." on a system with both, and missed modules whose
     # module_name differs from their directory (apache_kali_compatible/apache).
-    own_file = /\A#{Regexp.escape(File.basename(self.module_path))}_\h{30}\z/
+    own_file = /\A#{Regexp.escape(module_dir)}_\h{30}\z/
     json_inputs_files.select! { |path| File.basename(path) =~ own_file }
     if json_inputs_files.size > 0
       return JSON.parse(Base64.strict_decode64(File.read(json_inputs_files.first)))

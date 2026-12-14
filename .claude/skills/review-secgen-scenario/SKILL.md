@@ -86,6 +86,14 @@ In `feeling_blu.xml` the crux is easy to miss: the exploit yields RCE as `www-da
 
 For each `<input into="NAME">` on a module, `NAME` should be a `read_fact` that module declares. An input a module doesn't read is silently ignored — a common cause of "I set it but it had no effect". This requires opening the module's `secgen_metadata.xml` (which is exactly what the module review does; at minimum spot-check the load-bearing inputs like `known_password`, `strings_to_pre_leak`). Conversely, note module inputs the scenario relies on but does **not** set, which then fall back to the module's `default_input` — confirm that default is acceptable for this challenge.
 
+**Vulnerabilities that set their service's inputs.** For each module with
+`<requires_with_params>` in its metadata, check the scenario doesn't set a key
+on the service that the module replaces (a clash: the build re-randomises and
+fails), that the service is listed before the vulnerability if the scenario
+configures it (otherwise the build stops with an error), and that
+values meant for the service but forwarded by the module (`<input_fact>`) are
+given to the module. Appended keys may be set on both.
+
 Two things a scenario review must not skip here:
 
 - **Multi-valued inputs — confirm the module renders them all.** An `<input>` can supply several `<value>`/`<datastore>`/`<generator>` children, producing an array. In `feeling_blu.xml` `strings_to_pre_leak` has four elements (`Creds:` + username + password + flag). Whether all four actually surface depends on the consuming module iterating them — bludit's `pre_leak.erb` does `.each`, so they do; had it rendered `[0]`, the creds and flag would silently vanish with no error. When an input is multi-valued, open the consuming template/code and verify it emits **every** element, not just the first.

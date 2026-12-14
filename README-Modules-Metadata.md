@@ -171,6 +171,41 @@ In this (silly) example, writable_shadow requires apache which requires update:
 In another silly example, here apache requires ftp, but all ftp modules conflict with writable_shadow:
 ![recursive_dependency_resolution](https://cloud.githubusercontent.com/assets/670192/17168883/b18ff362-53dc-11e6-8288-fa49a5f3459e.png)
 
+#### requires_with_params (optional)
+\<requires_with_params> requires a service or utility, as \<requires> does, and also sets some of that module's inputs. Use it when a vulnerability is a misconfiguration of a service another module already provides: the vulnerability sets the service's inputs, and the service's own Puppet does the work, so the vulnerability doesn't re-apply the service's classes with its own copy of the inputs.
+
+Vulnerability, service, utility and build modules can use it. It goes after any \<requires> and before \<CyBOK>, and can be repeated.
+
+Each child is a `<service>` or `<utility>` that selects the required module by attribute, written the way a scenario selects one. Each `<input into="...">` sets one of that module's read_facts from `<value>`s, `<input_fact>`s (one of this module's own read_facts, after its defaults and generators have run), or a mix of the two, in document order. An input replaces the key's values unless it has `append="true"`, in which case it adds to them (after the scenario's values or the module's defaults). An input whose `<input_fact>`s are all unset (and that has no `<value>`) is skipped, so the required module keeps its own value for that key.
+
+For example, bind9_zone_transfer makes the bind9 service's zone transferable to anyone and adds its leaked records, ending in a TXT flag, to the zone:
+```xml
+<read_fact>dns_records</read_fact>
+<default_input into="dns_records"> <!-- generators for the leaked records --> </default_input>
+
+<requires_with_params>
+  <service module_path=".*/bind9">
+    <input into="allow_transfer">
+      <value>any</value>
+    </input>
+    <input into="dns_records" append="true">
+      <input_fact>dns_records</input_fact>
+    </input>
+  </service>
+</requires_with_params>
+```
+
+How it resolves:
+* Only modules of the given type (service or utility) that read every `into` key can satisfy the requirement. If modules match the selector but none of them reads every key (a misspelt key, say), SecGen stops with an error that names the keys and the modules.
+* If such a module has already been selected (by the scenario, or as another module's dependency), its inputs are set there. Otherwise one is selected and added, with these inputs set before its defaults are considered. Replaced keys don't use the module's defaults; appended keys add to them.
+* A module can pass on what it receives: a service that sets another service's input from an `<input_fact>` passes on a value that was itself set with \<requires_with_params>.
+* Replacing a key that something else already sets is a clash. That means the scenario sets it (a `<value>`, `<datastore>` or `<network_ip>`), a generator nested in the scenario's `<input>` for that module writes into it, or another \<requires_with_params> entry replaces it too. This holds even when the values are the same. A key filled by the module's own `<default_input>` (a literal or a generator) is not a clash: it is replaced. A clash counts as a module conflict, so the scenario is re-randomised, as with \<conflict>. Appends never clash.
+* A module can have several \<requires_with_params> entries that resolve to the same module (for example, one per key); all of them apply. Two of them replacing the same key clash.
+* In a scenario, list a service that the scenario configures before the vulnerability that requires it with params. Listed after it, the service would be selected twice with different inputs, so SecGen stops with an error that says to move it.
+* The generated scenario.xml (used to replay a build) leaves out inputs that were replaced this way and writes the values from before any appends, so a replay applies \<requires_with_params> again and gets the same result.
+* A post-provision test can read the required module's final inputs with `get_json_inputs('<module directory>')`, for example `get_json_inputs('bind9')`.
+* `test/requires_with_params_test.rb` covers these rules (`bundle exec ruby test/requires_with_params_test.rb`).
+
 #### read_fact (optional)
 
 A module can declare that it uses input it receives. The most common input parameters are "strings_to_encode", and "strings_to_leak". read_fact can also be repeated for any other configuration parameters for the module.

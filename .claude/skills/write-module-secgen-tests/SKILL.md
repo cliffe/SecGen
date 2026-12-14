@@ -212,6 +212,24 @@ end
 records, multiple usernames). The value is always an array — iterate it.
 `&.first` is convenient for single-valued inputs.
 
+**A vulnerability that sets its service's inputs.** When a module uses
+`<requires_with_params>`, the service's final inputs (its defaults, the
+scenario's values and every vulnerability's replaces and appends) are in the
+service's json_inputs, not the vulnerability's. Read them with
+`get_json_inputs('<service directory>')`:
+
+```ruby
+dns = get_json_inputs('bind9')
+allow_transfer = dns['allow_transfer']&.first
+(dns['dns_records'] || []).each { |record| ... }   # every appended record, not only this module's
+```
+
+Assert the exposure the attack needs from where the attacker is (the port
+answers from the attacker VM), not only that a value is in a file. The
+service's own test reads its own json_inputs as usual, so it passes on the
+plain service and under every vulnerability; it must not hard-code the safe
+default (`127.0.0.1`) as the only correct value.
+
 **What to skip vs. what to always check.** Not every check depends on a
 parameterisable value. Tier-1 checks (package present, binary on disk) are
 structural and always apply. Tier-2 checks that verify *behaviour driven by a

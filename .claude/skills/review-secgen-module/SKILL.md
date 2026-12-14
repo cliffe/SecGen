@@ -204,6 +204,35 @@ The manifest must read the value from `$secgen_parameters`, and the module's `se
 - Description, references, and (if real) CVE/CVSS are present. `<cve>` values must not have trailing/leading whitespace (it breaks the XSD pattern).
 - **Metadata can be copy-paste boilerplate from another module — don't trust it at face value.** Check `<msf_module>`, `software_name`, `hint`, `solution` and reference URLs actually describe *this* module's software. A real example (PR #257 "librenms") declared LibreNMS CVEs but its `<msf_module>` was `exploit/linux/http/bludit_upload_images_exec` and its software_name/hints all said "bludit" — left over from a bludit module and never updated, which would misdirect anyone trusting it. Cross-check the msf module/software name against the package or archive the Puppet installs.
 
+### R10 — Changes to another module's service
+
+Applies when the module changes a service it requires (the full guide is
+`secgen-puppet`'s `references/changing-a-service.md`).
+
+- **New modules:** flag any `class { '<service>': … }` redeclaration of a
+  required service, and any `sed -i`, `file_line`, `augeas`, `tee -a` or
+  `cat >>` on a file another module renders (`sshd_config`, `/etc/sudoers`,
+  `apache2.conf`, `ports.conf`, `pg_hba.conf`, `smb.conf`, `/etc/exports`,
+  `/etc/default/<daemon>`). The fix is `<requires_with_params>` for a value
+  the service renders, or the module's own file in an included directory
+  (`sshd_config.d`, `sudoers.d`, `conf-enabled`, `conf.d`). Editing the
+  module's **own** application config is fine. In existing modules note it
+  as Low unless it breaks something (`sudo` with `purge => true` deleting
+  other modules' `sudoers.d` files, a clobbered `ports.conf`: High).
+- **`<requires_with_params>` correctness:** every `<input into>` key is a
+  `<read_fact>` of the service the selector picks (the resolver drops a
+  candidate that doesn't read every key, so a typo makes the requirement
+  unsatisfiable); every `<input_fact>` names one of this module's own
+  read_facts; a setting that other vulnerabilities on the same service could
+  also need (listen address, feature switch, list of rules) is
+  `append="true"`, not a replace, or two such modules can never share a box.
+- **Left-over plumbing:** read_facts the module only took to copy the
+  service's values (username, password, port, database) are gone or
+  forwarded with `<input_fact>`; a copy that can drift from the service's
+  value is a Medium finding.
+- **Its test** reads the service's values with
+  `get_json_inputs('<service dir>')`, not the module's own copies.
+
 ## Output format
 
 Report as a grouped list, most severe first. Use this shape:
@@ -213,7 +242,7 @@ Report as a grouped list, most severe first. Use this shape:
 Severity guide:
 
 - **High**: a declared payload never reaches the attacker (R3/R4), the solution reachable pre-attack or the pre-leak clue unreachable (R4), credentials that don't match the live config or aren't obtainable by the intended method (R4b), a read fact with no default that isn't an intentional exception (R1), resource clashes (R5).
-- **Medium**: dead defaults/facts (R2/R6), wrong generator or a hard-coded weak password (R7), plumbing gaps (R8).
+- **Medium**: dead defaults/facts (R2/R6), wrong generator or a hard-coded weak password (R7), plumbing gaps (R8), a redeclared service class or an in-place edit of another module's file in a new module, or a replace on a setting other vulnerabilities share (R10).
 - **Low**: metadata attribute polish (R9).
 
 End with an explicit walkthrough of the attack path and a verdict:

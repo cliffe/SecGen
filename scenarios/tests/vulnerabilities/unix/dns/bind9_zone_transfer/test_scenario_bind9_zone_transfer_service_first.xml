@@ -1,0 +1,70 @@
+<?xml version="1.0"?>
+<scenario xmlns="http://www.github/cliffe/SecGen/scenario"
+          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+          xsi:schemaLocation="http://www.github/cliffe/SecGen/scenario">
+
+  <name>Test: bind9_zone_transfer with bind9 configured by the scenario</name>
+  <author>Thomas Shaw</author>
+  <description>Regression test for requires_with_params: the scenario lists the bind9 service first and sets its domain and one record, then bind9_zone_transfer replaces allow_transfer and appends its own records on that same bind9.</description>
+
+  <type>test</type>
+
+  <system>
+    <system_name>bind9_zone_transfer_target</system_name>
+    <base platform="linux" distro="Debian 12" type="desktop"/>
+
+    <input into_datastore="IP_addresses">
+      <network_ip system="bind9_zone_transfer_target"/>
+      <network_ip system="attacker"/>
+    </input>
+
+    <service module_path=".*/bind9">
+      <input into="domain">
+        <value>corp.test</value>
+      </input>
+      <input into="ns_hostname">
+        <value>ns1.corp.test</value>
+      </input>
+      <input into="dns_records">
+        <generator module_path=".*/dns_record">
+          <input into="hostname">
+            <value>vpn</value>
+          </input>
+          <input into="type">
+            <value>a</value>
+          </input>
+          <input into="value">
+            <value>10.0.0.5</value>
+          </input>
+        </generator>
+      </input>
+    </service>
+
+    <vulnerability module_path=".*/bind9_zone_transfer"/>
+
+    <network type="private_network"/>
+
+    <input into_datastore="spoiler_admin_pass">
+      <generator type="strong_password_generator"/>
+    </input>
+    <build type="cleanup">
+      <input into="root_password">
+        <datastore>spoiler_admin_pass</datastore>
+      </input>
+    </build>
+  </system>
+
+  <system>
+    <system_name>attacker</system_name>
+    <base distro="Kali" name="MSF"/>
+    <network type="private_network"/>
+    <input into_datastore="spoiler_admin_pass_attacker">
+      <generator type="strong_password_generator"/>
+    </input>
+    <build type="cleanup">
+      <input into="root_password">
+        <datastore>spoiler_admin_pass_attacker</datastore>
+      </input>
+    </build>
+  </system>
+</scenario>

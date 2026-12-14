@@ -1,0 +1,25 @@
+<?xml version="1.0"?>
+<!-- arm64 smoke test: a Bookworm KDE target with the arm64-ported vulnerabilities, and a Kali
+     attacker. Build with: secgen.rb --kubevirt-namespace NS --kubevirt-arch arm64 -s this run -->
+<scenario xmlns="http://www.github/cliffe/SecGen/scenario"
+          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+          xsi:schemaLocation="http://www.github/cliffe/SecGen/scenario">
+
+  <system>
+    <system_name>kali</system_name>
+    <base module_path="bases/kali_light_msf"/>
+    <network type="private_network"/>
+  </system>
+
+  <system>
+    <system_name>target</system_name>
+    <base module_path="bases/debian_bookworm_desktop_kde"/>
+
+    <vulnerability module_path=".*/sudoedit"/>
+    <vulnerability module_path=".*/proftpd_133c_backdoor"/>
+    <vulnerability module_path=".*/shellshock"/>
+    <utility module_path=".*/reversing_tools"/>
+
+    <network type="private_network"/>
+  </system>
+</scenario>

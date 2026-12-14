@@ -13,6 +13,8 @@
 
   <software_license>MIT</software_license>
 
+  <!-- amd64 only: x86_64 binary -->
+  <arch>amd64</arch>
   <read_fact>lab</read_fact>
   <!-- <read_fact>accounts</read_fact> -->
   <read_fact>flags</read_fact>

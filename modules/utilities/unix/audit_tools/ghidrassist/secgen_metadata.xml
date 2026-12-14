@@ -19,6 +19,8 @@
   <software_license>GPLv3</software_license>
 
   <!-- OpenAI-compatible base URL, used when llm_relay_ip is not set (e.g. the gateway directly) -->
+  <!-- amd64 only: needs ghidra (x86_64 only) -->
+  <arch>amd64</arch>
   <read_fact>llm_api_url</read_fact>
   <!-- IP of an llm_relay VM: when set, the URL becomes http://<llm_relay_ip>:<llm_relay_port>/api/v1/ -->
   <read_fact>llm_relay_ip</read_fact>

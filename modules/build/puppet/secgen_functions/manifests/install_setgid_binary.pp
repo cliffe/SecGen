@@ -17,7 +17,7 @@ define secgen_functions::install_setgid_binary (
   $strings_to_leak = [''], # Optional: strings to leak (could contain instructions or a message)
 ) {
 
-  ensure_packages(['build-essential', 'gcc-multilib'])
+  ensure_packages(['build-essential'] + secgen_functions::multilib_packages())
 
   if !$account {
     err('install: account is required for setgid challenges')

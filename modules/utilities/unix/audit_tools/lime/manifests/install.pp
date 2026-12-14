@@ -5,8 +5,9 @@
 class lime::install{
   Exec { path => ['/bin','/sbin','/usr/bin', '/usr/sbin'] }
 
-  # linux-headers-amd64 tracks the newest kernel in the repository
-  ensure_packages(['git','build-essential','linux-headers-amd64'])
+  # linux-headers-<arch> tracks the newest kernel in the repository
+  $headers = $facts['os']['architecture'] ? { /^(arm64|aarch64)$/ => 'linux-headers-arm64', default => 'linux-headers-amd64' }
+  ensure_packages(['git','build-essential', $headers])
 
   # Headers for the running kernel; the exact version may have left the
   # repository, in which case the metapackage above is the fallback.
@@ -15,7 +16,7 @@ class lime::install{
     provider => 'shell',
     unless   => "dpkg -s linux-headers-${facts['kernelrelease']} 2>/dev/null | grep -q 'Status: install ok installed'",
     timeout  => 600,
-    require  => Package['linux-headers-amd64'],
+    require  => Package[$headers],
   }
 
   exec {'clone LiME repo':

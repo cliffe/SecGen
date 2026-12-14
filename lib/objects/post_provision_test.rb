@@ -200,7 +200,7 @@ class PostProvisionTest
     if port.nil? || port.to_i <= 0
       return skip_check("service up", "No port to test for #{self.module_name} (no 'port' input)", tier: tier)
     end
-    port_open = proxmox? ? guest_port_listening?(port) : is_port_open?(system_ip, port)
+    port_open = guest_exec? ? guest_port_listening?(port) : is_port_open?(system_ip, port)
     if port_open
       pass_check("port #{port} open", "Port #{port} is open at #{ip_label} (#{get_system_name})!", tier: tier)
     else
@@ -346,9 +346,20 @@ class PostProvisionTest
     # of vagrant ssh (no guest network path is needed, and it survives net0
     # teardown). This is just run_on_system targeting ourselves.
     return run_on_system(get_system_name, args, timeout: timeout) if proxmox?
+    # KubeVirt: vagrant ssh too (the plugin tunnels it over virtctl), but as root, as the guest
+    # agent does on Proxmox: the guest-side tests are written for that (/usr/sbin tools,
+    # /etc/shadow, mode-600 files). Encoded so the command reaches `bash -lc` as one argument.
+    args = "c=$(echo #{Base64.strict_encode64(args.to_s)} | base64 -d) && exec sudo -n bash -lc \"$c\"" if kubevirt?
     # argv form: no local shell, so quotes in args reach the guest intact.
     vagrant = File.executable?('/usr/bin/vagrant') ? '/usr/bin/vagrant' : 'vagrant'
-    vagrant_ssh = -> { Open3.capture3(vagrant, 'ssh', get_system_name, '-c', args, chdir: get_project_path) }
+    # KubeVirt: plain ssh with the machine's `vagrant ssh-config` (the virtctl proxy), not
+    # `vagrant ssh`: that takes Vagrant's per-machine lock, so checks run in parallel on one
+    # system fail with "Vagrant can't use the requested machine because it is locked".
+    vagrant_ssh = if kubevirt? && (ssh_config = kubevirt_ssh_config(vagrant))
+                    -> { Open3.capture3('ssh', '-F', ssh_config, get_system_name, args, chdir: get_project_path) }
+                  else
+                    -> { Open3.capture3(vagrant, 'ssh', get_system_name, '-c', args, chdir: get_project_path) }
+                  end
     # tests run under `bundle exec`; Vagrant (with its own embedded Ruby) must not inherit that
     # environment, or it tries to load SecGen's bundle and fails before connecting
     stdout, stderr, status = if defined?(Bundler) && Bundler.respond_to?(:with_unbundled_env)
@@ -368,6 +379,12 @@ class PostProvisionTest
   # path to the host is needed. Only supported on Proxmox.
 
   # Does a sibling system by this name exist in the project?
+  # Is the guest x86-64? (arm64 guests lack multilib, -m32 and x86-only tooling)
+  def amd64?
+    @amd64 = run_command('uname -m')[:stdout].to_s.strip == 'x86_64' if @amd64.nil?
+    @amd64
+  end
+
   def system_present?(name)
     return File.exist?(other_proxmox_id_path(name)) if proxmox?
     File.directory?("#{get_project_path}/.vagrant/machines/#{name}")
@@ -1177,7 +1194,7 @@ class PostProvisionTest
   # this host. Returns {status:, body:, error:}.
   def http_get(path, port: self.port, scheme: 'http')
     path = "/#{path}" unless path.start_with?('/')
-    return host_http_get(path, port, scheme) unless proxmox?
+    return host_http_get(path, port, scheme) unless guest_exec?
 
     response = guest_http_get('127.0.0.1', path, port, scheme)
     if response[:status].to_i == 0
@@ -1196,6 +1213,12 @@ class PostProvisionTest
     return @test_context if defined?(@test_context)
     ctx_path = "#{get_project_path}/test_context.json"
     @test_context = File.exist?(ctx_path) ? JSON.parse(File.read(ctx_path)) : nil
+  end
+
+  # Are commands and network probes run inside the guest (Proxmox's guest agent, KubeVirt's
+  # virtctl) rather than from here? Neither has a network path from the host into the guest.
+  def guest_exec?
+    proxmox? || kubevirt?
   end
 
   def proxmox?
@@ -1339,6 +1362,46 @@ class PostProvisionTest
     false
   end
 
+  ########################
+  # KubeVirt (virtctl)   #
+  ########################
+
+  # Memoised {namespace, ssh_key} (and kubeconfig path, if one was given) from the project,
+  # or nil if this isn't a KubeVirt build.
+  def kubevirt_context
+    return @kubevirt_context if defined?(@kubevirt_context)
+    ctx_path = "#{get_project_path}/kubevirt_test_context.json"
+    @kubevirt_context = File.exist?(ctx_path) ? JSON.parse(File.read(ctx_path)) : nil
+  end
+
+  # Built with the KubeVirt provider? Its guests have no network path from here either, so
+  # network probes run inside the guest, as on Proxmox.
+  def kubevirt?
+    !kubevirt_context.nil?
+  end
+
+  # The machine's `vagrant ssh-config` (host alias = system name, ProxyCommand = virtctl),
+  # written once per project and system under .vagrant/ and shared by every test process, or
+  # nil if Vagrant would not give one (then run_vagrant_ssh falls back to `vagrant ssh`).
+  # `vagrant ssh-config` does not take the machine lock, so parallel tests can call it.
+  def kubevirt_ssh_config(vagrant)
+    return @kubevirt_ssh_config if defined?(@kubevirt_ssh_config)
+    path = "#{get_project_path}/.vagrant/machines/#{get_system_name}/kubevirt/secgen_ssh_config"
+    id = File.join(File.dirname(path), 'id')
+    # Rewritten when the machine was re-created since (a new id file), so a reused project
+    # never connects with an old machine's settings
+    unless File.size?(path) && (!File.exist?(id) || File.mtime(path) >= File.mtime(id))
+      run = -> { Open3.capture3(vagrant, 'ssh-config', get_system_name, chdir: get_project_path) }
+      out, _err, status = defined?(Bundler) && Bundler.respond_to?(:with_unbundled_env) ? Bundler.with_unbundled_env(&run) : run.call
+      return @kubevirt_ssh_config = nil unless status.success? && out.include?("Host #{get_system_name}")
+      FileUtils.mkdir_p(File.dirname(path))
+      tmp = "#{path}.#{Process.pid}"
+      File.write(tmp, out)
+      File.rename(tmp, path)
+    end
+    @kubevirt_ssh_config = path
+  end
+
   private
 
   # Legacy tests push "PASSED: ..." / "FAILED: ..." lines; record them as checks.
@@ -1405,7 +1468,7 @@ class PostProvisionTest
   end
 
   def read_banner(port, send: nil)
-    if proxmox?
+    if guest_exec?
       cmd = "timeout 10 bash -c 'exec 3<>/dev/tcp/127.0.0.1/#{port.to_i} || exit 1; " \
             "[ -n \"$1\" ] && printf \"%s\\r\\n\" \"$1\" >&3; timeout 3 cat <&3' _ " \
             "#{Shellwords.escape(send.to_s)} 2>/dev/null | head -c 4096"
@@ -1498,7 +1561,7 @@ class PostProvisionTest
       module_path: repo_module_path,
       test: self.class.name,
       system: get_system_name,
-      backend: proxmox? ? 'proxmox-guest-agent' : 'vagrant',
+      backend: proxmox? ? 'proxmox-guest-agent' : (kubevirt? ? 'vagrant-kubevirt' : 'vagrant'),
       started_at: (@started_at || finished).iso8601,
       duration_s: (finished - (@started_at || finished)).round(1),
       status: status,

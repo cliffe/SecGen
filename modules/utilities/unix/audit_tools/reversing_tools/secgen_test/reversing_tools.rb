@@ -16,7 +16,10 @@ class ReversingToolsTest < PostProvisionTest
 
     tier(1) do
       test_local_command('gdb installed?', 'which gdb', 'gdb')
-      %w[gdb git ltrace strace valgrind pax-utils vbindiff ssdeep gcc-multilib yara nmap netcat-openbsd tcpdump].each do |pkg|
+      # gcc-multilib and Cutter are x86 only (install.pp)
+      packages = %w[gdb git ltrace strace valgrind pax-utils vbindiff ssdeep yara nmap netcat-openbsd tcpdump]
+      packages << 'gcc-multilib' if amd64?
+      packages.each do |pkg|
         test_local_command("#{pkg} package installed?", "dpkg -l #{pkg} | grep '^ii'", pkg)
       end
       test_local_command('upx installed?', 'test -x /usr/local/bin/upx && echo "ok"', 'ok')
@@ -28,8 +31,10 @@ class ReversingToolsTest < PostProvisionTest
         test_local_command('gef script present', 'test -f /opt/gef/gef.py && echo "ok"', 'ok')
         test_local_command('gef launcher present', 'test -x /usr/local/bin/gef && echo "ok"', 'ok')
       end
-      test_local_command('cutter AppImage deployed', 'test -x /opt/Cutter/Cutter-v1.7.2-x86_64.Linux.AppImage && echo "ok"', 'ok')
-      test_local_command('cutter launcher present', 'test -x /usr/local/bin/cutter && echo "ok"', 'ok')
+      if amd64?
+        test_local_command('cutter AppImage deployed', 'test -x /opt/Cutter/Cutter-v1.7.2-x86_64.Linux.AppImage && echo "ok"', 'ok')
+        test_local_command('cutter launcher present', 'test -x /usr/local/bin/cutter && echo "ok"', 'ok')
+      end
     end
 
     tier(2) do
@@ -54,7 +59,7 @@ class ReversingToolsTest < PostProvisionTest
         # gef loads into gdb and reports its version
         test_local_command('gef loads in gdb', 'gef -batch -ex "gef help" 2>&1', 'GEF')
       end
-      test_cutter
+      amd64? ? test_cutter : skip_check('cutter', 'no arm64 build of Cutter 1.7.2', tier: 2)
     end
   end
 

@@ -8,7 +8,7 @@ define secgen_functions::compile_binary_module (
 ) {
 
   ensure_packages('build-essential')
-  ensure_packages('gcc-multilib')
+  ensure_packages(secgen_functions::multilib_packages())
 
   $modules_source = "puppet:///modules/$source_module_name"
 

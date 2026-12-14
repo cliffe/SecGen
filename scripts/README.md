@@ -14,6 +14,7 @@ bundler at the main checkout's gems.
 | `scripts/secgen-test-run <projects/.../secgen_test/<mod>.rb>` | Runs one module's post-provision test against its built VM over the QEMU Guest Agent. Exits 0 PASS / 1 FAIL / 2 SKIP; writes `<project>/test_results/<system>/<mod>.json` (plus evidence on FAIL). |
 | `scripts/pve-check [--all \| --list \| --nodes]` | Read-only: PVE version and the QEMU Guest Agent option on every template (or all VMs). `--list` prints just `VMID NODE NAME STATUS` for every VM from one API call. `--nodes` prints `NODE STATUS MEM_PCT CPU_PCT` for every cluster node (memory and CPU in use, as whole percentages), for picking a node to build on. |
 | `scripts/agent-check <vmid> [node]` | Read-only guest-agent smoke test (`id`, `hostname`, IPs) via `lib/helpers/proxmox_connection.rb`. |
+| `sudo scripts/kubevirt-rke2-setup [--golden-image PATH] [...]` | Not Proxmox: turns this machine into a single-node RKE2 cluster for the KubeVirt provider (Multus, whereabouts, local-path, KubeVirt, CDI, Kube-OVN) and runs its checks. See README-KubeVirt-Cluster.md, *Quick start: RKE2 on one machine*. |
 
 ## Setup
 

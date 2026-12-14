@@ -42,11 +42,18 @@ class unrealirc::install {
     require => Exec['extract-unrealirc'],
   }
 
+  # Unreal 3.2's config.guess (2001) predates aarch64
+  secgen_functions::refresh_config_scripts { 'unrealirc':
+    directory => $unrealirc::install_path,
+    require   => Exec['unrealirc-dir'],
+    before    => Exec['make-unrealirc'],
+  }
+
+  ensure_packages(secgen_functions::multilib_packages())
   ensure_packages([
     'build-essential',
     'pkg-config',
     'gdb',
-    'gcc-multilib',
     'zlib1g-dev',
     'libssl-dev',
     'libpcre2-dev',
@@ -67,7 +74,7 @@ class unrealirc::install {
       environment => [
         'CFLAGS=-fno-strict-aliasing -fno-strict-overflow -std=gnu89 -Wno-pointer-sign -fcommon'
       ],
-      require => [ Package['build-essential','gcc-multilib','libssl-dev'], Exec['unrealirc-dir'] ],
+      require => [ Package['build-essential','libssl-dev'], Exec['unrealirc-dir'] ],
     }
   } else {
     exec { 'make-unrealirc':
@@ -79,7 +86,7 @@ class unrealirc::install {
         # these flags are required to get it compiled on newer systems (after Debian Buster)
         'CFLAGS=-fno-strict-aliasing -fno-strict-overflow -std=gnu89 -Wno-pointer-sign -fcommon'
       ],
-      require => [Package['build-essential', 'gcc-multilib'],Exec['unrealirc-dir']],
+      require => [Package['build-essential'],Exec['unrealirc-dir']],
       logoutput => true,
     }
   }

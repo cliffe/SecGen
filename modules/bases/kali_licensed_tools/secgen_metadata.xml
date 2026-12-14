@@ -21,6 +21,13 @@
   <vagrant_box>secgen/kali_light</vagrant_box>
   <vagrant_box_version>2.1.0</vagrant_box_version>
   <esxi_url></esxi_url>
+  <!-- KubeVirt arm64: the plain Kali light image, without the licensed tools (as on VirtualBox) -->
+  <kubevirt_arm64_image>secgen-base-kali-light-msf-arm64</kubevirt_arm64_image>
+  <kubevirt_arm64_source>https://kali.download/cloud-images/kali-2026.3/kali-linux-2026.3-cloud-genericcloud-arm64.tar.xz</kubevirt_arm64_source>
+  <kubevirt_arm64_source_checksum>sha256:99710b573bf64fb6d995fac564923c1d24881cad6a2002ea9c88f4fb48cf78af</kubevirt_arm64_source_checksum>
+  <kubevirt_arm64_derive_script>lib/resources/kubevirt/derive/kali_light_arm64.sh</kubevirt_arm64_derive_script>
+  <kubevirt_arm64_disk_size>60Gi</kubevirt_arm64_disk_size>
+  <kubevirt_arm64_overlay>scripts/vagrant-base-update/overlay/kali</kubevirt_arm64_overlay>
   <ovirt_template>kali_licensed_20201117</ovirt_template>
   <proxmox_template>kali-linux-extras-20240311</proxmox_template>
 

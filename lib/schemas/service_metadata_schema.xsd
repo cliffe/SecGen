@@ -45,6 +45,16 @@
         <xs:element name="proxmox_cores" type="xs:positiveInteger" minOccurs="0" maxOccurs="1"/>
         <!--minimum memory in MB for the VM holding this module, on any provider-->
         <xs:element name="memory_required" type="xs:positiveInteger" minOccurs="0" maxOccurs="1"/>
+        <!--architectures the module works on (default: any). A KubeVirt lab built for another
+            architecture (secgen.rb's kubevirt-arch option) does not select it-->
+        <xs:element name="arch" minOccurs="0" maxOccurs="unbounded">
+          <xs:simpleType>
+            <xs:restriction base="xs:string">
+              <xs:enumeration value="amd64"/>
+              <xs:enumeration value="arm64"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
 
         <!-- cannot co-exist with a system matching ALL of the optionally specified values (can be repeated for OR)-->
         <xs:element name="conflict" minOccurs="0" maxOccurs="unbounded">

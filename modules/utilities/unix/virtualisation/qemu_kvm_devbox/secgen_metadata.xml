@@ -21,6 +21,8 @@
   <proxmox_cpu>host</proxmox_cpu>
   <proxmox_cores>4</proxmox_cores>
   <memory_required>8192</memory_required>
+  <!-- amd64 only: x86_64 guest image and qemu-system-x86_64 -->
+  <arch>amd64</arch>
 
   <read_fact>accounts</read_fact>
 

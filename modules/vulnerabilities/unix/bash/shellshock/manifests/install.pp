@@ -12,7 +12,13 @@ class shellshock::install{
     require     => File['/usr/local/src/bash-4.1.tar.gz'],
   }
 
-  ensure_packages(['build-essential', 'gcc-multilib'])
+  ensure_packages(['build-essential'] + secgen_functions::multilib_packages())
+
+  # bash 4.1's config.guess (2008) predates aarch64
+  secgen_functions::refresh_config_scripts { 'bash-4.1':
+    directory => '/usr/local/src/bash-4.1',
+    require   => Exec['unpack-bash-tar'],
+  }
 
   # Default --prefix is /usr/local, so this lands at /usr/local/bin/bash.
   exec { 'configure-make-make-install-bash':
@@ -20,7 +26,7 @@ class shellshock::install{
     command => '/bin/bash /usr/local/src/bash-4.1/configure && /usr/bin/make && /usr/bin/make install',
     creates => '/usr/local/bin/bash',
     timeout => 900,
-    require => [Exec['unpack-bash-tar'], Package['build-essential', 'gcc-multilib']],
+    require => [Exec['unpack-bash-tar'], Package['build-essential'], Secgen_functions::Refresh_config_scripts['bash-4.1']],
   }
 
   # CVE-2014-6271 is only live on this box if /bin/bash itself (what CGI

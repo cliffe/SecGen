@@ -14,7 +14,7 @@ set -euo pipefail
 # post-provision reboot - not necessarily the one running now (uname -r). Pass a
 # release as $1 to override (e.g. when generating on a workstation).
 case "${1:-}" in
-  *-amd64|*-686*) KVER=$1; shift ;;
+  *-amd64|*-arm64|*-686*) KVER=$1; shift ;;
   *)             KVER=$(ls -1 /lib/modules | sort -V | tail -1) ;;
 esac
 OUT_DIR=${1:-"$(cd "$(dirname "$0")" && pwd)/isf"}

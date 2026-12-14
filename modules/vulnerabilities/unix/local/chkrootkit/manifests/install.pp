@@ -16,12 +16,12 @@ class chkrootkit::install {
   }
 
   ensure_packages('build-essential')
-  ensure_packages('gcc-multilib')
+  ensure_packages(secgen_functions::multilib_packages())
 
   exec { 'make-chkrootkit':
     cwd => '/usr/local/chkrootkit-0.49/',
     command => 'make sense',
-    require => Package['build-essential', 'gcc-multilib'],
+    require => Package['build-essential'],
   }
 
   file { '/usr/sbin/chkrootkit':

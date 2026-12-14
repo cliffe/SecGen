@@ -6,7 +6,7 @@ class metactf::install {
 
   ensure_packages('zsh')
   ensure_packages('build-essential')
-  ensure_packages('gcc-multilib')
+  ensure_packages(secgen_functions::multilib_packages())
   ensure_packages('bc')
 
   file { $install_dir:

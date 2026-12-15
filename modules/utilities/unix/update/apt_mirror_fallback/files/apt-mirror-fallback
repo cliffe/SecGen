@@ -1,0 +1,72 @@
+#!/bin/sh
+# apt-get update, falling back from a local mirror to the upstream repositories.
+#
+# A mirrored source has the form  http://<mirror IPv4>[:port]/<upstream host>/<path>,
+# e.g. http://10.0.0.5/deb.debian.org/debian. If the update fails and such sources exist, each is
+# rewritten to http://<upstream host>/<path> and the update is run again. The originals are kept in
+# $BACKUP_DIR and the outcome (mirror | direct | failed) is written to $STATE_FILE.
+
+APT_ETC="${APT_ETC:-/etc/apt}"
+BACKUP_DIR="${BACKUP_DIR:-/var/backups/apt-mirror-fallback}"
+STATE_FILE="${STATE_FILE:-/var/lib/apt-mirror-fallback.state}"
+
+# \3 is the upstream host (a first path segment that is a dotted name ending in a TLD), \5 what follows it.
+MIRROR_RE='https?://([0-9]{1,3}\.){3}[0-9]{1,3}(:[0-9]+)?/(([A-Za-z0-9-]+\.)+[A-Za-z]{2,})(/|[[:space:]]|$)'
+
+export DEBIAN_FRONTEND=noninteractive
+log=$(mktemp)
+trap 'rm -f "$log"' EXIT
+
+source_files() {
+  for f in "$APT_ETC/sources.list" "$APT_ETC"/sources.list.d/*.list "$APT_ETC"/sources.list.d/*.sources; do
+    [ -f "$f" ] && echo "$f"
+  done
+}
+
+mirrored_files() {
+  source_files | while read -r f; do
+    grep -Eq "$MIRROR_RE" "$f" && echo "$f"
+  done
+}
+
+# apt-get update exits 0 on some fetch failures, so the output is checked as well.
+update() {
+  apt-get update -o APT::Update::Error-Mode=any -o Acquire::http::Timeout=30 -o Acquire::Retries=2 2>&1 | tee "$log"
+  if grep -Eq '^(E:|Err:|W: Failed to fetch)' "$log"; then
+    return 1
+  fi
+  grep -Eq '^Reading package lists' "$log"
+}
+
+echo "apt-mirror-fallback: updating from the configured sources"
+if update; then
+  echo "apt-mirror-fallback: update succeeded, sources unchanged"
+  echo mirror > "$STATE_FILE"
+  exit 0
+fi
+
+files=$(mirrored_files)
+if [ -z "$files" ]; then
+  echo "apt-mirror-fallback: update failed and no mirrored sources were found, nothing to fall back to" >&2
+  echo failed > "$STATE_FILE"
+  exit 1
+fi
+
+echo "apt-mirror-fallback: update failed, switching mirrored sources to their upstream hosts"
+mkdir -p "$BACKUP_DIR"
+for f in $files; do
+  # keep the first backup: a later run must not overwrite the original with an already rewritten file
+  [ -e "$BACKUP_DIR/$(basename "$f")" ] || cp -p "$f" "$BACKUP_DIR/"
+  sed -E -i "s#$MIRROR_RE#http://\\3\\5#g" "$f"
+  echo "apt-mirror-fallback: rewrote $f"
+done
+
+if update; then
+  echo "apt-mirror-fallback: update succeeded from the upstream hosts"
+  echo direct > "$STATE_FILE"
+  exit 0
+fi
+
+echo "apt-mirror-fallback: update still failing from the upstream hosts" >&2
+echo failed > "$STATE_FILE"
+exit 1

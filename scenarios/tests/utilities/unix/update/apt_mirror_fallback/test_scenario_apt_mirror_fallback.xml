@@ -1,0 +1,34 @@
+<?xml version="1.0"?>
+
+<scenario xmlns="http://www.github/cliffe/SecGen/scenario"
+          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+          xsi:schemaLocation="http://www.github/cliffe/SecGen/scenario">
+
+  <name>Test: APT mirror fallback</name>
+  <author>Thomas Shaw</author>
+  <description>One Kali VM with apt_mirror_fallback selected first, followed by handy_cli_tools, which pulls in
+  unix_update and installs packages. The build shows that the update and the package installs that follow work
+  whether the local APT mirror is healthy or not.</description>
+
+  <type>test</type>
+
+  <system>
+    <system_name>kali</system_name>
+    <base distro="Kali" name="MSF"/>
+
+    <utility module_path=".*/apt_mirror_fallback"/>
+    <utility module_path=".*/handy_cli_tools"/>
+
+    <network type="private_network"/>
+
+    <input into_datastore="spoiler_admin_pass">
+      <generator type="strong_password_generator"/>
+    </input>
+    <build type="cleanup">
+      <input into="root_password">
+        <datastore>spoiler_admin_pass</datastore>
+      </input>
+    </build>
+  </system>
+
+</scenario>

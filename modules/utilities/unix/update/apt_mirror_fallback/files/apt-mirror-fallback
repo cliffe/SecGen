@@ -72,7 +72,8 @@ update() {
 echo "apt-mirror-fallback: updating from the configured sources"
 if update; then
   echo "apt-mirror-fallback: update succeeded, sources unchanged"
-  echo mirror > "$STATE_FILE"
+  # an earlier run that fell back stays recorded as direct
+  [ "$(cat "$STATE_FILE" 2>/dev/null)" = direct ] || echo mirror > "$STATE_FILE"
   exit 0
 fi
 

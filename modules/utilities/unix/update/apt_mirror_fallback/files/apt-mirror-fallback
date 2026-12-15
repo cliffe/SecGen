@@ -3,12 +3,15 @@
 #
 # A mirrored source has the form  http://<mirror IPv4>[:port]/<upstream host>/<path>,
 # e.g. http://10.0.0.5/deb.debian.org/debian. If the update fails and such sources exist, each is
-# rewritten to http://<upstream host>/<path> and the update is run again. The originals are kept in
-# $BACKUP_DIR and the outcome (mirror | direct | failed) is written to $STATE_FILE.
+# rewritten to http://<upstream host>/<path> and the update is run again. If $ENV_FILE declares an
+# http_proxy, APT is set to use it too: a network that needs a proxy to reach the upstream hosts usually
+# has APT set to bypass it for the mirror. The originals are kept in $BACKUP_DIR and the outcome
+# (mirror | direct | failed) is written to $STATE_FILE.
 
 APT_ETC="${APT_ETC:-/etc/apt}"
 BACKUP_DIR="${BACKUP_DIR:-/var/backups/apt-mirror-fallback}"
 STATE_FILE="${STATE_FILE:-/var/lib/apt-mirror-fallback.state}"
+ENV_FILE="${ENV_FILE:-/etc/environment}"
 
 # \3 is the upstream host (a first path segment that is a dotted name ending in a TLD), \5 what follows it.
 MIRROR_RE='https?://([0-9]{1,3}\.){3}[0-9]{1,3}(:[0-9]+)?/(([A-Za-z0-9-]+\.)+[A-Za-z]{2,})(/|[[:space:]]|$)'
@@ -27,6 +30,34 @@ mirrored_files() {
   source_files | while read -r f; do
     grep -Eq "$MIRROR_RE" "$f" && echo "$f"
   done
+}
+
+backup() {
+  # keep the first backup: a later run must not overwrite the original with an already changed file
+  [ -e "$BACKUP_DIR/$(basename "$1")" ] || cp -p "$1" "$BACKUP_DIR/"
+}
+
+# The value of a variable set in $ENV_FILE, without quotes.
+env_value() {
+  [ -f "$ENV_FILE" ] && sed -n "s/^$1=//p" "$ENV_FILE" | tr -d "\"'" | head -n 1
+}
+
+# Point APT at the system's proxy. The main apt.conf is read after apt.conf.d, so a proxy bypass
+# ("DIRECT") set there has to be removed for the new setting to apply.
+use_system_proxy() {
+  http_proxy_url=$(env_value http_proxy)
+  [ -n "$http_proxy_url" ] || return 0
+  https_proxy_url=$(env_value https_proxy)
+  if [ -f "$APT_ETC/apt.conf" ] && grep -Eq '^[[:space:]]*Acquire::https?::Proxy[[:space:]]+"DIRECT"' "$APT_ETC/apt.conf"; then
+    backup "$APT_ETC/apt.conf"
+    sed -E -i '/^[[:space:]]*Acquire::https?::Proxy[[:space:]]+"DIRECT"/d' "$APT_ETC/apt.conf"
+  fi
+  mkdir -p "$APT_ETC/apt.conf.d"
+  {
+    echo "Acquire::http::Proxy \"$http_proxy_url\";"
+    echo "Acquire::https::Proxy \"${https_proxy_url:-$http_proxy_url}\";"
+  } > "$APT_ETC/apt.conf.d/99apt-mirror-fallback"
+  echo "apt-mirror-fallback: APT set to use the system proxy from $ENV_FILE"
 }
 
 # apt-get update exits 0 on some fetch failures, so the output is checked as well.
@@ -55,11 +86,11 @@ fi
 echo "apt-mirror-fallback: update failed, switching mirrored sources to their upstream hosts"
 mkdir -p "$BACKUP_DIR"
 for f in $files; do
-  # keep the first backup: a later run must not overwrite the original with an already rewritten file
-  [ -e "$BACKUP_DIR/$(basename "$f")" ] || cp -p "$f" "$BACKUP_DIR/"
+  backup "$f"
   sed -E -i "s#$MIRROR_RE#http://\\3\\5#g" "$f"
   echo "apt-mirror-fallback: rewrote $f"
 done
+use_system_proxy
 
 if update; then
   echo "apt-mirror-fallback: update succeeded from the upstream hosts"

@@ -7,8 +7,8 @@
   <author>Thomas Shaw</author>
   <module_license>Apache v2</module_license>
   <description>Runs apt-get update and, if it fails while the APT sources go through a local mirror
-    (http://MIRROR_IP/upstream.host/path), rewrites those sources to fetch from the upstream hosts directly and
-    updates again. Does nothing when the mirror is healthy or the base does not use one. Select it before any
+    (http://MIRROR_IP/upstream.host/path), rewrites those sources to fetch from the upstream hosts and updates
+    again, through the proxy declared in /etc/environment if there is one. Does nothing when the mirror is healthy or the base does not use one. Select it before any
     module that installs packages, so that it runs first.</description>
 
   <!-- Deliberately not type "update": modules that require an update must keep resolving to unix_update. -->

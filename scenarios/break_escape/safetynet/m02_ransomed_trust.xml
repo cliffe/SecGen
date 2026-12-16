@@ -161,9 +161,9 @@ Subject: URGENT -- backdoor in the backup appliance (ProFTPD 1.3.3c)
 
 Dr Kim,
 
-Seventh time of asking. Our backup server is a sealed appliance. Its file-transfer service is ProFTPD 1.3.3c, built from the trojaned 2010 release, which carries a backdoor: remote code execution with no credentials at all.
+Seventh time of asking. Our backup server is a vendor appliance. Its file-transfer service is the vendor's own build of ProFTPD 1.3.3c, made from the trojaned 2010 release, which carries a backdoor: remote code execution with no credentials at all.
 
-I cannot patch it. The service is part of the vendor's firmware, the unit restores that firmware every time it boots, and the vendor ended support in 2019. Every clinical system sends its nightly backup to it over that service.
+I cannot patch it. The vendor ended support in 2019, and every clinical system's backup agent only talks to that build.
 
 I have done what costs nothing. It is firewalled from the internet and only our own systems can reach it. That stops outsiders. It does nothing against anyone who gets a device onto our internal network.
 

@@ -54,7 +54,7 @@ scenario.json.erb to match — do not renumber here.
 ## CyBOK Coverage
 
 - Network Security: scanning, service enumeration
-- Systems Security: vulnerability exploitation, privilege escalation
+- Systems Security: vulnerability exploitation
 - Cyber-Physical Systems: SCADA/ICS exposure via an OT jump host
   </description>
   <lab_sheet_url>https://cliffe.github.io/HacktivityLabSheets/labs/safetynet/erlang-otp-ssh-rce/</lab_sheet_url>

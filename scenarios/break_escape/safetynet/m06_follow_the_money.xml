@@ -34,7 +34,7 @@ Based on the "Hackme and Crack Me" CTF: gain a foothold on the exchange's backen
 
 These map 1:1, in order, to the four `submit_flags` tasks in
 `BreakEscape/scenarios/m06_follow_the_money/scenario.json.erb`, which reference
-`hackme_crack_me_lab:flag_1..4`. The Break Escape flag key is the `system_name`
+`flag_station_financial:hackme_crack_me_lab-flag1..4`. The Break Escape flag key is the `system_name`
 of the flag-bearing target below — keep them identical.
 
 ## Integration with Break Escape
@@ -136,13 +136,13 @@ These VMs are provisioned by the Break Escape game engine via SecGen integration
           <value>ops_runbook.txt</value>
         </input>
         <input into="strings_to_leak">
-          <value>HASHCHAIN BACKEND -- OPS RUNBOOK (hc-ops)
+          <value>HASHCHAIN BACKEND -- OPS RUNBOOK (hcops)
 New starter notes. Keep off customer-facing boxes.
 
-- Service accounts (hc-auth, hc-ledger, hc-findb) were set from the starter word
+- Service accounts (hcauth, hcledger, hcfindb) were set from the starter word
   list during the migration. Yes, some share a password. On the backlog to rotate.
 - This ops account can sudo to anything (ALL=(ALL) ALL). That is how we read the
-  cold-storage index on hc-vault without the vault password -- the vault login is
+  cold-storage index on hcvault without the vault password -- the vault login is
   the long generated one in the safe, nobody types it.
 - Do NOT leave the shadow world-readable again after maintenance. (It is. Fix it.)
   -- HashChain IT</value>
@@ -170,10 +170,10 @@ New starter notes. Keep off customer-facing boxes.
         <input into="strings_to_leak">
           <encoder module_path="modules/encoders/selector/concatenate">
             <input into="strings_to_encode">
-              <value>HASHCHAIN AUTH SERVICE (hc-auth) -- service account home
+              <value>HASHCHAIN AUTH SERVICE (hcauth) -- service account home
 This account fronts customer logins for the exchange. Password was set from the
 ops "starter list" during the migration and never rotated. Note for whoever
-inherits this: the ledger service (hc-ledger) was handed the SAME password "to
+inherits this: the ledger service (hcledger) was handed the SAME password "to
 save time" -- if you can get in here you can get in there. Flagged to I.V.; closed.</value>
             </input>
           </encoder>
@@ -223,12 +223,13 @@ Closed as accepted. If you are reading this, the risk was not theoretical.</valu
         <!-- Each note is a concatenate encoder (not a bare <value>) so document order is preserved and
              the filename->content pairing stays 1:1 (bare values are hoisted ahead of the flag
              generator and would scramble it). Order: README, network_analysis, settlement_log,
-             custody_index, then the flag last. -->
+             custody_index, mixer_pool_config, then the flag last. -->
         <input into="leaked_filenames">
           <value>transaction_records/README</value>
           <value>transaction_records/network_analysis.txt</value>
           <value>transaction_records/settlement_log.txt</value>
           <value>transaction_records/custody_index.csv</value>
+          <value>transaction_records/mixer_pool_config.yml</value>
           <value>flag</value>
         </input>
         <input into="strings_to_leak">
@@ -271,17 +272,25 @@ Both paid out of our custody on CEO authorisation. Same slot as above? I'd bet o
           <encoder module_path="modules/encoders/selector/concatenate">
             <input into="strings_to_encode">
               <value>hc-mixer-01 :: SETTLEMENTS TO CUSTODY
-(mixer output credited to a cold slot, credits over $100,000, times UTC)
+(mixer output credited to a cold slot, 14 Jul - 04 Aug, credits over $100,000, times UTC)
 
 date    time   slot   credit (USD)
 14 Jul  23:05  2207     $310,400
+15 Jul  01:15  3815   $2,364,000
 15 Jul  04:20  4471   $2,364,000
+15 Jul  05:10  5093   $2,346,000
+16 Jul  09:30  6120     $975,000
+19 Jul  16:25  8846     $204,900
+22 Jul  14:00  2207     $128,050
+30 Jul  02:40  6120   $1,200,000
 30 Jul  05:05  4471   $1,182,000
+30 Jul  11:45  3815     $441,300
+01 Aug  08:15  5093     $718,200
+04 Aug  01:50  2207     $669,800
 04 Aug  03:35  4471     $669,800
 04 Aug  09:00  8846     $133,750
 
-Exception note: every flagged deposit into the mixer this month was released by the
-same account (CTO override). Slot 4471 has no customer behind it. -- P.R.</value>
+Exception handler note: every flagged deposit into the mixer this month was released by the same account (CTO override).</value>
             </input>
           </encoder>
           <encoder module_path="modules/encoders/selector/concatenate">
@@ -299,6 +308,26 @@ slot,label,opened_by,opened
 
 # The custody console opens a slot's file by its number.
 # Labels are whatever the account manager typed. Trust the money, not the label. -- I.V.</value>
+            </input>
+          </encoder>
+          <encoder module_path="modules/encoders/selector/concatenate">
+            <input into="strings_to_encode">
+              <value># hc-mixer-01 -- pool configuration
+# author: i.volkova
+# WARNING: production. Do not edit without change control.
+
+pool_depth: 512
+fee_percent: 1.5          # taken off every output
+min_dwell_hours: 6        # nothing leaves the pool sooner than this
+conversion_chain:
+  - BTC -> XMR
+  - XMR -> XMR (3 hops)
+  - XMR -> BTC
+output: BTC credit to a custody slot (see settlement log)
+
+compliance_reporting: disabled
+# disabled 2023-11-04 at CEO request. I.V. objected in writing. Objection is in the
+# change ticket, which is the only reason it still exists.</value>
             </input>
           </encoder>
           <generator type="flag_generator" /> <!-- flag_3: financial database access -->
@@ -328,14 +357,14 @@ slot,label,opened_by,opened
         <input into="strings_to_leak">
           <encoder module_path="modules/encoders/selector/concatenate">
             <input into="strings_to_encode">
-              <value>THE ARCHITECT'S FUND -- STRATEGIC ALLOCATION
+              <value>THE ARCHITECT'S FUND - STRATEGIC ALLOCATION
+
 CUSTODY: cold slot 4471 (1ARCHITECT9FUND)
 AUTHORISED: Satoshi's Ghost (Crypto Anarchists), for The Architect
 
-Advances paid (4 August): $3.2M
+Advances paid (last week): $3.2M
 Balance pending: $12.8M USD (BTC equivalent)
-Release: pre-signed by Satoshi's Ghost. Goes out on its own in 72 hours unless the
-         wallet is moved first.
+Release: pre-signed by Satoshi's Ghost. Goes out on its own in 72 hours unless the wallet is moved first.
 
 PER CELL (advance paid / balance pending):
 - Critical Mass: $0.8M / $3.2M. Pacific Northwest grid control
@@ -345,13 +374,16 @@ PER CELL (advance paid / balance pending):
 - Digital Vanguard: $0.5M / $1.9M. Operation Meltdown (hospitals)
 - Zero Day Syndicate: $0.7M / $2.8M. Operation Meltdown, ordnance
 
-OPERATION: The Architect's Masterpiece    COORDINATOR: The Architect
+OPERATION: The Architect's Masterpiece
+COORDINATOR: The Architect
+
+Success probability: 94%
 Projected casualties (cells' own estimates, all operations): 350-600</value>
             </input>
           </encoder>
           <encoder module_path="modules/encoders/selector/concatenate">
             <input into="strings_to_encode">
-              <value>HASHCHAIN COLD STORAGE -- CUSTODY PROCEDURE (hc-vault)
+              <value>HASHCHAIN COLD STORAGE -- CUSTODY PROCEDURE (hcvault)
 Air-gapped signing keys live off this host. This account holds the slot index and
 release authorisations only. Openings are logged to the exchange's on-call phone.
 A slot opens by its four-digit number at the custody console in the data centre:
@@ -406,8 +438,8 @@ one number per try, a wrong one shuts the pad. Trust the money, not the label. -
 # From here: the shadow file was left world-readable (another "we'll fix it after
 # the migration" job). Read it, take the service-account hashes offline and crack
 # them. The accounts you want are the HashChain service accounts (hc*), not root.
-# Start with hc-auth; the ledger service shares its password. The money is on
-# hc-findb. Cold storage (hc-vault) is reachable from the ops account over sudo.
+# Start with hcauth; the ledger service shares its password. The money is on
+# hcfindb. Cold storage (hcvault) is reachable from the ops account over sudo.
 #   -- HashChain IT, backend runbook (do not leave on the box)</value>
       </input>
       <!-- Filename kept as druid_foothold_note: the m06 solve reads this note back by exact name

@@ -28,7 +28,14 @@ class XfceTest < PostProvisionTest
     end
     tier(2) do
       test_command_succeeds('xfce4-session binary exists', 'test -x /usr/bin/xfce4-session')
-      test_local_command('xfce4-session runs', 'xfce4-session --version', 'xfce4-session')
+      # xfce4-session will not run without an X display, --version included: over the guest agent it only ever
+      # says "Cannot open display". Run it in the one mode that works headless, and prove the session is
+      # installed the way the display manager starts it.
+      test_command_succeeds('xfce4-session runs', 'xfce4-session --help >/dev/null')
+      test_local_command('xfce session offered to the display manager',
+                         'grep -E "^Exec=" /usr/share/xsessions/xfce.desktop', 'startxfce4')
+      test_command_succeeds('startxfce4 present', 'test -x /usr/bin/startxfce4')
+      test_local_command('xfconf runs', 'xfconf-query -V', 'xfconf-query')
       test_command_succeeds('lightdm runs', 'lightdm --version')
       test_command_succeeds('display manager unit is present', 'systemctl cat lightdm >/dev/null')
     end

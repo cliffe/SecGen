@@ -79,6 +79,7 @@ class ProjectFilesCreator
 
 # Generate all relevant files for the project
   def write_files
+    check_llm_api_key
     # when writing to a project that already contains a project, move everything out the way,
     # and keep the Vagrant config, so that existing VMs can be re-provisioned/updated
     if File.exist? "#{@out_dir}/Vagrantfile" or File.exist? "#{@out_dir}/puppet"
@@ -268,6 +269,34 @@ class ProjectFilesCreator
 
     Print.std "VM(s) can be built using 'vagrant up' in #{@out_dir}"
 
+  end
+
+  # A module of type llm_api_key (the LLM relay) is handed secgen.rb's llm-api-key option through the environment, so
+  # the key is never written into the project. Without one, a relay that was meant to carry it provisions with no
+  # Authorization header at all: the VMs look healthy and then answer every client 401 from the gateway, which nobody
+  # finds out until a class tries to use them. Stop before any VM is built. A relay deployed to forward the client's
+  # own header (require_api_key false) needs no key.
+  def check_llm_api_key
+    return unless ENV['SECGEN_LLM_API_KEY'].to_s.empty?
+
+    needs_key = @systems.select do |system|
+      system.module_selections.any? do |mod|
+        mod.attributes['type'].to_a.include?('llm_api_key') &&
+          mod.received_inputs['require_api_key'].to_a.first.to_s.strip.downcase != 'false'
+      end
+    end
+    return if needs_key.empty?
+
+    message = "#{needs_key.map(&:name).join(', ')}: the LLM relay on this system requires an API key and none was " \
+              'given, so every client using the relay would be unauthorised. Pass one with --llm-api-key (keep it ' \
+              'in a --read-options file, not on the command line; scripts/secgen-dev-run reads it from there), or ' \
+              "set the relay's require_api_key input to false to forward the client's own Authorization header."
+    if @options[:project_only]
+      Print.warn message
+    else
+      Print.err message
+      exit 1
+    end
   end
 
   def write_data_to_file(data, path)

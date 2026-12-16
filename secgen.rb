@@ -998,6 +998,8 @@ when 'run', 'r'
   test_summary = run(scenario, project_dir, options)
 when 'build-project', 'p'
   project_dir = default_project_dir unless project_dir
+  # no VMs are built, so a missing LLM API key is a warning here rather than a hard stop
+  options[:project_only] = true
   build_config(scenario, project_dir, options)
 when 'build-vms', 'v'
   if project_dir

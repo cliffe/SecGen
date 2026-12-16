@@ -18,7 +18,11 @@ class LlmRelayTest < PostProvisionTest
     inbound = (json_inputs['lab_inbound_ports'] || []).reject(&:empty?)
     # per-client limits (defaults in the metadata; only checked against the config when the build recorded them)
     limits = %w[rate_limit rate_burst max_connections max_body_size].to_h { |k| [k, json_inputs[k]&.first] }
-    # whether the relay adds the key itself (secgen.rb --llm-api-key) or passes clients' through
+    # require_api_key: the relay is meant to hold the key and add it to every relayed request (the build fails
+    # without one), or it is a pass-through relay forwarding whatever Authorization header the client sent.
+    # Absent on projects built before the input existed, where the relay was expected to add a key.
+    require_key = (json_inputs['require_api_key']&.first || 'true').strip.downcase != 'false'
+    # whether it really does add it, read from the config nginx was given
     adds_key = run_command('grep -q "proxy_set_header Authorization" /etc/nginx/conf.d/secgen_llm_relay.conf && echo yes')[:stdout].include?('yes')
     tier(1) do
       test_local_command('nginx installed', 'which nginx', 'nginx')
@@ -65,7 +69,13 @@ class LlmRelayTest < PostProvisionTest
         test_local_command("lab_inbound_ports #{p} in nftables.conf", 'cat /etc/nftables.conf', p)
       end
       test_command_succeeds('nginx config valid', 'nginx -t')
-      pass_check('relay key mode', adds_key ? 'relay adds the API key' : "passes the client's Authorization header through")
+      if require_key
+        # A relay built with no key omits the header silently and every client gets 401 from the gateway, which
+        # nothing notices until someone tries to use it.
+        test_command_succeeds('relay adds the API key', "grep -q 'proxy_set_header Authorization' #{conf}")
+      else
+        pass_check('relay key mode', adds_key ? 'relay adds the API key' : "passes the client's Authorization header through")
+      end
       # the relay's own firewall, loaded at boot
       test_command_succeeds('firewall rules loaded', 'nft list table inet secgen_llm_relay')
       test_local_command('IP forwarding off', 'sysctl -n net.ipv4.ip_forward', '0')
@@ -86,12 +96,16 @@ class LlmRelayTest < PostProvisionTest
         test_command_succeeds("nginx not listening on all addresses on #{port}",
                               "! ss -Hltn | awk '{print $4}' | grep -Ex '(0\\.0\\.0\\.0|\\*|\\[::\\]):#{port}'", tier: 2)
       end
-      # Through the relay to the upstream API: any reply from the gateway (401 without a key) shows the relay VM
-      # kept its internal NIC and can reach the gateway; 502/504 = it can't.
+      # Through the relay to the upstream API: a reply from the gateway shows the relay VM kept its internal NIC
+      # and can reach it; 502/504 = it can't. 401 means the gateway refused the key it was sent, which is what a
+      # student's client sees, so it counts as reachable only for a pass-through relay (which sends none here).
       code = run_command("curl -s -m 30 -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' " \
                          "-d '{}' http://127.0.0.1:#{port}/api/v1/chat/completions")[:stdout].strip
-      if %w[200 400 401 422].include?(code)
+      if (require_key ? %w[200 400 422] : %w[200 400 401 422]).include?(code)
         pass_check('relay reaches the upstream LLM API', "HTTP #{code}")
+      elsif code == '401'
+        fail_check('relay reaches the upstream LLM API',
+                   'HTTP 401: the gateway rejected the relay key (missing, stale or rotated), so every client is unauthorised')
       else
         fail_check('relay reaches the upstream LLM API', "HTTP #{code.empty? ? '000' : code}")
       end
@@ -116,8 +130,14 @@ class LlmRelayTest < PostProvisionTest
       add_evidence('relay interfaces and routes', 'ip -4 -o addr show; ip route')
       add_evidence('nginx error log', 'tail -n 50 /var/log/nginx/error.log')
     end
-    # With a key on the relay, talk to the model itself: the LLM service is online and answers through the relay
-    tier(3) { test_llm_interaction(port) } if adds_key
+    # Talk to the model itself: the one check that proves the chain a student's client uses really works end to
+    # end. It runs on the relay's declared intent, not on what the config turned out to hold, so a relay that was
+    # meant to carry a key and didn't fails here instead of quietly skipping.
+    if require_key
+      tier(3) { test_llm_interaction(port) }
+    else
+      skip_check('model answers through the relay', 'pass-through relay: the test has no client key to send', tier: 3)
+    end
     # last, so it can't hold up the calls above: the rate limit really answers 429
     tier(2) { test_rate_limited(port, (limits['rate_burst'] || run_command("grep -oP 'burst=\\K\\d+' #{conf}")[:stdout]).to_i) }
   end

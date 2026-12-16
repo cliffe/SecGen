@@ -21,8 +21,9 @@
     control (e.g. a dedicated VM, or the Hackerbot server with its ports in lab_inbound_ports).
     The API key normally comes from secgen.rb's llm-api-key option (e.g. in secgen.conf): the llm_api_key
     type below makes SecGen pass it as a Puppet fact read from the environment, so it is never written to
-    the scenario or the generated project. Without a key the relay passes the client's Authorization header
-    through.</description>
+    the scenario or the generated project. A relay that is meant to carry the key but did not get one fails the
+    build rather than serving a VM set whose clients are all unauthorised: set require_api_key to false for the
+    pass-through deployment, where the relay forwards the client's own Authorization header instead.</description>
 
   <type>llm_relay</type>
   <type>llm_api_key</type>
@@ -33,6 +34,10 @@
 
   <!-- the API the relay forwards to (http://IP:port, no path) -->
   <read_fact>upstream_url</read_fact>
+  <!-- true: the relay must be given an API key (secgen.rb's llm-api-key option) and adds it to every relayed
+       request; without one the build fails. false: clients send their own Authorization header and the relay
+       passes it on unchanged -->
+  <read_fact>require_api_key</read_fact>
   <read_fact>listen_port</read_fact>
   <!-- CIDRs allowed to use the relay; empty = the relay's lab subnets -->
   <read_fact>allowed_networks</read_fact>
@@ -51,6 +56,9 @@
   </default_input>
   <default_input into="listen_port">
     <value>8080</value>
+  </default_input>
+  <default_input into="require_api_key">
+    <value>true</value>
   </default_input>
   <default_input into="allowed_networks">
     <value></value>

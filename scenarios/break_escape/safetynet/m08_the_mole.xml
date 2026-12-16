@@ -363,18 +363,18 @@ Awaiting next tasking.
 Classification: ENTROPY EYES ONLY -- INSIDER THREAT INITIATIVE
 
 Subject: SAFETYNET Global Threat Database (complete vulnerability catalogue)
-Source: internal placement, codename NIGHTSHADE (Agent 0x47), recruited during
-        SAFETYNET training, dormant ~15 years, activated for the Portland deployment.
+Source: internal placement, activated for the Portland deployment.
 Handler: The Architect (direct)
 
 DISPOSITION: The four Portland deployment operations were cover. The objective was the
 database. During the response window, the complete catalogue -- every zero-day,
 unpatched critical, infrastructure weakness and supply-chain vector SAFETYNET
-has ever recorded -- was exfiltrated through a channel Nightshade held open.
+has ever recorded -- was exfiltrated through a channel the source held open.
 Retain and integrate. Destination: Tomb Gamma.
 
 ACCESS-LOG CORRELATION (recovered from /var/log, root only):
-  user svc-planning  T-48h before M7  OPEN mission_planning/pnw_contingency.enc
+  user svc-planning  T-48h before M7  OPEN 10:38 UTC  CLOSE 11:25 UTC
+  file mission_planning/pnw_contingency.enc
   duration 00:47:00  source: Cryptography Lab terminal 03
   -- the plan was not read in forty-seven minutes. It was copied.
 

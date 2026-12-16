@@ -22,7 +22,7 @@ Virtual machines for the Break Escape SAFETYNET mission 10 narrative experience.
 **release_host** (climax stage one)
 - Debian 12 desktop system
 - Runs the release service inside a privileged container, behind a bind shell on a random port
-- Two generated operative accounts. Neither is an administrator. The shell is a container, not the host.
+- One generated and one fixed operative account. Neither is an administrator. The shell is a container, not the host.
 - Root's home on the host beneath the container holds flag 3 and the release service's arming / kill configuration (how six o'clock is armed and what stops it; the trigger itself is on the core console). The container itself holds no flag.
 - The shift operator's home holds the handover log, which names the port the release service's bind shell listens on
 
@@ -37,7 +37,7 @@ Virtual machines for the Break Escape SAFETYNET mission 10 narrative experience.
 
 ## Flags
 
-Flag 1 and flag 2 are submitted at the forward post's terminal and the server-hall console. Flag 3 is submitted at the sealed section's hatch in the server hall. Flag 4 is submitted at the core host terminal, after the clock is stopped.
+Flag 1 and flag 2 are submitted at the forward post's terminal and the server-hall console. Flag 3 is submitted at the sealed section's hatch in the server hall. Flag 4 is submitted at the core host terminal, once you are in the core.
 
 ## Integration with Break Escape
 
@@ -232,7 +232,7 @@ Fallback: 06:00 UTC, day 13, city by city. Key: all cities, one minute.
 
 CHANNELS
 1. Release servers, this site.
-2. Trojan Horse backdoor. 47 million systems. Queued batch: Seattle.
+2. Trojan Horse backdoor. Queued batch: Seattle.
 
 EARLY ACCESS, 04:00 UTC. Two shares, paid for the theft.
 Zero Day. Collecting on site. Resale not permitted.
@@ -450,7 +450,7 @@ alpha             Closed. Papers to Helena.
 beta              Closed. Server left running in Helena. For whoever came.
 notice, albion    2017. Drafted. Not sent.
 reading, for 0x00 A copy. The original went to Helena.
-for the agent     Sealed. The code is on my desk.</value>
+for the agent     Sealed. Opened with his code.</value>
         <value>VENDOR NOTICE. ALBION / CARROW CONTROLS. DRAFT. NOT SENT.
 
 To: Carrow Controls, product security.

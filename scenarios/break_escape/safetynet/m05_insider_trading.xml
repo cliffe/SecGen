@@ -16,7 +16,7 @@ Virtual machines for the Break Escape SAFETYNET mission 5 narrative experience. 
 **qdc_research_server** (172.16.0.2)
 - Debian 10 desktop system
 - Hosts QDC's Bludit-based research portal, with a mismanaged admin account and a vulnerable authenticated image-upload path
-- Contains a manager account used as the insider's exfiltration staging point, and a root-level cache of the operation's authorisation paperwork
+- Contains the shared portal admin account used as the insider's exfiltration staging point, and a root-level cache of the operation's authorisation paperwork
 - Intelligence: leaked admin credentials, a manager-level data package manifest, and The Architect's signed deployment authorisation with a casualty projection
 
 **attack_vm** (172.16.0.3)
@@ -34,7 +34,7 @@ These VMs are provisioned by the Break Escape game engine via SecGen integration
 - Exploitation frameworks
 - Sudo misconfiguration and access control
   </description>
-  <lab_sheet_url>https://cliffe.github.io/HacktivityLabSheets/labs/safetynet/bludit-cms-exploitation/</lab_sheet_url>
+  <lab_sheet_url>https://cliffe.github.io/HacktivityLabSheets/labs/safetynet/m05-insider-trading/</lab_sheet_url>
 
   <type>ctf-lab</type>
   <type>attack-ctf</type>
@@ -132,7 +132,7 @@ These VMs are provisioned by the Break Escape game engine via SecGen integration
          only - Project Heisenberg stays RESTRICTED and is never named here; it surfaces
          only in the staged manifest and the Architect's authorisation after exploitation.
          The public portal contact is Owen Gallagher (IT), the same on-call admin whose
-         rushed handover note leaks the login. No flag change. -->
+         rushed handover note points to the login card in the on-call lockbox. No flag change. -->
     <input into_datastore="organisation">
       <value>{"business_name":"Quantum Dynamics Corporation","business_motto":"Securing tomorrow's communications, today.","business_address":"Unit 7, Cambridge Science Park, Milton Road, Cambridge, CB4 0FX","domain":"quantumdynamics.co.uk","office_telephone":"01223 740 900","office_email":"research-portal@quantumdynamics.co.uk","industry":"Applied Cryptographic Research","manager":{"name":"Owen Gallagher","address":"Unit 7, Cambridge Science Park, Milton Road, Cambridge, CB4 0FX","phone_number":"01223 740 904","email_address":"o.gallagher@quantumdynamics.co.uk","username":"o_gallagher","password":""},"employees":[],"product_name":"Post-quantum key management","intro_paragraph":["Quantum Dynamics Corporation is a research contractor to UK government and critical national infrastructure, specialising in post-quantum (quantum-safe) cryptography and key management.","This portal hosts internal research notes and handover documentation for the engineering team. Access is restricted to QDC staff and cleared partners. Material on this system may be classified -- do not remove, forward or discuss it outside QDC."]}</value>
     </input>
@@ -220,18 +220,14 @@ Package contents staged for external transfer:
    - Marked: DO NOT DISTRIBUTE OUTSIDE QDC / HOME OFFICE LIAISON
 
 3. handover_note.txt
-   - Sloppy admin credential note left on the research portal (already recovered)
+   - handover note from the research portal
 
 Transfer method: staged locally, then pushed via encrypted channel to
 external contact "The Recruiter" (TalentStack Executive Recruiting -- cover entity).
 
-The owner's own notes, found alongside the manifest:
+The owner's own note, found alongside the manifest:
 
-"My wife's treatment has left us with debt we can't clear, and it keeps
-climbing. The insurer won't cover the trial. The kids. I keep telling
-myself this is a one-time thing, that nobody gets hurt, that it's just
-data. I don't fully believe that anymore. They're too young to understand
-any of this. I don't know how to stop."
+"One more and we're clear. Then it stops."
 
 -- staged for pickup, do not disturb</value>
                 <generator type="flag_generator"/>

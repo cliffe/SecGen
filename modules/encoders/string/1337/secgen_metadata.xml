@@ -9,7 +9,8 @@
   <description>Basic substitution.</description>
 
   <type>string_encoder</type>
-  <type>alpha_reversible</type>
+  <!-- Not alpha_reversible: letters become digits and case is swapped, so input that
+       already holds digits (every flag) cannot be decoded back exactly. -->
   <platform>linux</platform>
   <platform>windows</platform>
   <difficulty>low</difficulty>

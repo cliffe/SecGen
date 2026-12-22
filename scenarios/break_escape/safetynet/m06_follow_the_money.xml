@@ -326,8 +326,8 @@ slot,label,opened_by,opened
         <input into="super_user">
           <value>false</value>
         </input>
-        <!-- Notes as concatenate encoders (order-preserving) with the flag generator last, so the flag
-             lands in cold_storage/full_access_flag and the two notes in their named files. -->
+        <!-- Notes as concatenate encoders (order-preserving) with the flag last, so the flag (after the
+             release authorisations) lands in cold_storage/full_access_flag and the two notes in their named files. -->
         <input into="leaked_filenames">
           <value>cold_storage/THE_ARCHITECTS_FUND.txt</value>
           <value>cold_storage/custody_procedure.txt</value>
@@ -366,7 +366,26 @@ A slot opens by its four-digit number at the custody console in the data centre:
 one number per try, a wrong one shuts the pad. Trust the money, not the label. -- I.V.</value>
             </input>
           </encoder>
-          <generator type="flag_generator" /> <!-- flag_4: complete network access via priv-esc -->
+          <!-- Release authorisations text matches the game's drop-site extract
+               (cold_storage_recovery_keys); the flag follows it in the same file. All three
+               strings go through an encoder so the files keep document order (see m08). -->
+          <encoder module_path="modules/encoders/selector/concatenate">
+            <input into="strings_to_encode">
+              <value>Release authorisations and slot index for every cold slot HashChain holds. The signing keys are air-gapped and live off this host.
+
+slot 2207   [release authorisation]
+slot 3815   [release authorisation]
+slot 4471   [release authorisation]
+slot 5093   [release authorisation]
+slot 6120   [release authorisation]
+slot 7302   [release authorisation]
+slot 8846   [release authorisation]
+
+Whoever holds these can order a cold wallet's coins released to a wallet of their choosing before its pre-signed release fires.
+</value>
+              <generator type="flag_generator" /> <!-- flag_4: complete network access via priv-esc -->
+            </input>
+          </encoder>
         </input>
       </generator>
     </input>

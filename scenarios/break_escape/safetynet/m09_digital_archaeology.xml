@@ -479,7 +479,8 @@ Board sign-off: OPS yes, LEGAL yes, TECH yes, INT yes, STRAT withheld.</value>
       </input>
     </vulnerability>
 
-    <!-- flag 4: root's home, the Tomb Gamma mirror job and the defences list, through a sudo rule on a pager. -->
+    <!-- flag 4: root's home, the Tomb Gamma mirror job and the defences list, through a sudo rule on a pager.
+         The file also carries the two pages the game's printer shows after flag 4 (mirror_job_printout). -->
     <!-- Tomb Gamma is named as the target only. No host, address or route is given. -->
     <vulnerability module_path=".*/sudo_root_less">
       <!-- Optional flavour: the sudo rule pages /root/tomb_gamma_mirror.log. less always opens
@@ -504,7 +505,19 @@ Job: mirror to Tomb Gamma (target only, no route recorded here)
 Publication hour: 06:00 UTC, day 13
 Cells head start: 04:00 UTC
 Fallback: city by city from 06:00 UTC, if the core has not been shut
-Defences: list built from the stolen database, grouped by sector, with the weaknesses SAFETYNET catalogued and did not report</value>
+Defences: list built from the stolen database, grouped by sector, with the weaknesses SAFETYNET catalogued and did not report
+
+PROJECTED DEATHS ATTRIBUTABLE TO THE PUBLICATION, FIRST THIRTY DAYS
+Release by key, all cities: 1,100 to 2,600.
+Fallback by city: fewer, later.
+Principal causes: hospital systems (dispatch, infusion, records); grid control; water treatment.
+Assumes the cells move first.
+An acceptable price for the last arms race. -- A.
+
+RELEASE CONFIGURATION
+Manual, at console. Single key. Requires an operator present.
+Fallback: 06:00 UTC, staged by city.
+</value>
             <generator type="flag_generator"/>
           </input>
         </encoder>

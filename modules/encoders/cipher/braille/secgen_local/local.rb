@@ -13,7 +13,7 @@ class BrailleEncoder < StringEncoder
     braille = Braille::Translator.new
     translation = []
     str.each_char do |char|
-      if ! char =~ /[a-zA-Z0-9]/   # If non-alphanumeric, return the character as is.
+      if char !~ /[a-zA-Z0-9]/   # If non-alphanumeric, return the character as is.
         translation << char
       else
         translation << braille.translate_word(char)

@@ -8,6 +8,9 @@
   "project_page": "https://github.com/puppetlabs/puppetlabs-docker",
   "issues_url": "https://github.com/puppetlabs/puppetlabs-docker/issues",
   "dependencies": [
+    {
+      "name": "SecGen-secgen_functions"
+    }
   ],
   "data_provider": null,
   "operatingsystem_support": [

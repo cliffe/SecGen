@@ -9,7 +9,7 @@
   <description>
 # Break Escape SAFETYNET Mission 8: The Mole
 
-Virtual machines for the Break Escape SAFETYNET mission 8 narrative experience. After the Portland deployment leak that got two SAFETYNET field agents killed, an internal investigation traces the breach to SAFETYNET's own headquarters. The agency's internal source-code server — an unpatched GitList instance nobody ever hardened — is hosting far more than source: the mole committed working credentials into a repository, corresponded with ENTROPY from the box, and left the access logs that place them on the Portland deployment plan. Operatives must exploit SAFETYNET's own repository server to prove the mole's identity: Agent 0x47 "Nightshade", a placed insider of ENTROPY's Insider Threat Initiative.
+Virtual machines for the Break Escape SAFETYNET mission 8 narrative experience. After the Portland deployment leak that got two SAFETYNET field agents killed, an internal investigation traces the breach to SAFETYNET's own headquarters. The agency's internal source-code server — an unpatched GitList instance nobody ever hardened — is hosting far more than source: the mole committed working credentials into a repository, corresponded with ENTROPY from the box, and left the access logs that place them on the Portland deployment plan. Operatives must exploit SAFETYNET's own repository server to tie the leak to one account, then match that evidence to the person behind it.
 
 ## Included Systems
 
@@ -363,19 +363,18 @@ Awaiting next tasking.
 Classification: ENTROPY EYES ONLY -- INSIDER THREAT INITIATIVE
 
 Subject: SAFETYNET Global Threat Database (complete vulnerability catalogue)
-Source: internal placement, codename NIGHTSHADE (Agent 0x47), recruited during
-        SAFETYNET training, dormant ~15 years, activated for the Portland deployment.
+Source: internal placement (identity withheld), activated for the Portland deployment.
 Handler: The Architect (direct)
 
 DISPOSITION: The four Portland deployment operations were cover. The objective was the
 database. During the response window, the complete catalogue -- every zero-day,
 unpatched critical, infrastructure weakness and supply-chain vector SAFETYNET
-has ever recorded -- was exfiltrated through a channel Nightshade held open.
+has ever recorded -- was exfiltrated through a channel the source held open.
 Retain and integrate. Destination: Tomb Gamma.
 
 ACCESS-LOG CORRELATION (recovered from /var/log, root only):
-  user svc-planning  T-48h before M7  OPEN mission_planning/pnw_contingency.enc
-  duration 00:47:00  source: Cryptography Lab terminal 03
+  USER svc-planning  D-2 (T-48h before Portland)  SOURCE Cryptography Lab terminal 03
+  OPEN mission_planning/pnw_contingency.enc  10:38 UTC  CLOSE 11:25 UTC  DURATION 00:47:00
   -- the plan was not read in forty-seven minutes. It was copied.
 
 OPERATIONAL IMPACT -- ACKNOWLEDGED COST:

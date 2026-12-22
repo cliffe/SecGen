@@ -244,7 +244,11 @@ Things the script deliberately does not do:
   live on one node, so move to a replicated, clone-capable class (Longhorn, Rook-Ceph) before
   spreading labs; and three server nodes, not one, give etcd and `ovn-central` a quorum.
 
-To remove it all: `sudo /usr/local/bin/rke2-uninstall.sh` (deletes every VM and volume).
+To remove it all: `sudo scripts/kubevirt-rke2-teardown` (deletes every VM, volume and golden image;
+it lists them and asks first). `--dry-run` only lists them, `--keep-images DIR` saves the golden images'
+disks, and `--remove-firewall` also removes the setup script's firewall rules. RKE2's own
+`rke2-uninstall.sh` is not enough: it leaves the volumes in `/opt/local-path-provisioner` and
+Kube-OVN's databases in `/etc/origin`. On a cluster of several nodes, run it on each.
 
 ### Why RKE2 rather than k3s
 

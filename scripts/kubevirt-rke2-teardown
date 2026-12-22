@@ -1,0 +1,273 @@
+#!/usr/bin/env bash
+# Remove the RKE2 cluster that scripts/kubevirt-rke2-setup built, from this machine: every VM,
+# volume and golden image, etcd and its snapshots, RKE2 itself, and what RKE2's own uninstaller
+# leaves behind (local-path volumes, Kube-OVN, Calico and KubeVirt state). There is no undo.
+# See README-KubeVirt-Cluster.md.
+#
+# Usage: sudo scripts/kubevirt-rke2-teardown [options]
+#   --dry-run               list what would be deleted and stop
+#   --yes                   do not ask for confirmation
+#   --keep-images DIR       first move the golden images' disks to DIR/<name>.img; put one back
+#                           with: kubevirt-rke2-setup --golden-image DIR/<name>.img --golden-name <name>
+#   --remove-firewall       also remove the ufw/firewalld rules that --configure-firewall and
+#                           --open-ports add, except 80/443. Not the default: another cluster
+#                           (k3s, RKE2) may rely on the same address ranges.
+#   -h, --help
+#
+# Works when the cluster is broken or stopped, and can be re-run if it was interrupted.
+# Leaves virtctl and kubectl in /usr/local/bin, and volumes of any StorageClass but local-path.
+
+set -euo pipefail
+
+GOLDEN_NS=${GOLDEN_NS:-secgen-bases}
+RKE2_DIR=/var/lib/rancher/rke2
+VOLUMES=/opt/local-path-provisioner
+# As in kubevirt-rke2-setup
+FW_SOURCES=(10.42.0.0/16 10.43.0.0/16 10.251.0.0/16 10.250.0.0/16)
+FW_PORTS=(6443/tcp 9345/tcp 10250/tcp 8472/udp 6081/udp)
+APPARMOR_PROFILE=/etc/apparmor.d/secgen-cri-containerd
+
+# Runtime state on tmpfs: anything still mounted here is the cluster's, and is unmounted
+RUNTIME_DIRS=(/run/calico /run/multus /run/kubevirt /run/kubevirt-private /run/kubevirt-libvirt-runtimes)
+LEFTOVERS=("$VOLUMES" /var/lib/rancher/secgen-dev-buildkit /etc/origin /var/lib/calico
+  /var/lib/kubevirt-node-labeller /var/log/kube-ovn)
+# Shared with a host's own Open vSwitch/OVN, so only removed when there is none
+OVS_DIRS=(/run/openvswitch /run/ovn /var/log/openvswitch /var/log/ovn)
+# What RKE2's uninstaller deletes with rm -rf
+UNINSTALLER_DIRS=("$RKE2_DIR" /var/lib/kubelet /etc/rancher /etc/cni /opt/cni/bin /var/lib/cni
+  /var/log/pods /var/log/containers /var/log/calico)
+
+DRY_RUN=0 YES=0 KEEP_IMAGES='' REMOVE_FW=0
+
+log() { printf '\n==> %s\n' "$*"; }
+die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
+usage() { sed -n '2,/^$/{s/^# \{0,1\}//;p}' "$0"; exit "${1:-0}"; }
+
+while [[ $# -gt 0 ]]; do
+  case $1 in
+    --dry-run) DRY_RUN=1 ;;
+    --yes) YES=1 ;;
+    --keep-images) [[ -n ${2:-} && $2 != --* ]] || die "--keep-images needs a directory"
+                   KEEP_IMAGES=$(realpath -m -- "$2"); shift ;;
+    --remove-firewall) REMOVE_FW=1 ;;
+    -h|--help) usage ;;
+    *) echo "unknown option: $1" >&2; usage 1 ;;
+  esac
+  shift
+done
+
+active() { systemctl is-active -q "$1" 2>/dev/null; }
+host_ovs() { active openvswitch || active openvswitch-switch || active ovs-vswitchd; }
+
+# rke2-<name>.sh is in /opt/rke2/bin when /usr/local is a mount point (openSUSE), and in
+# /usr/bin when RKE2 came from an rpm
+rke2_script() {
+  local dir
+  for dir in /usr/local/bin /opt/rke2/bin /usr/bin; do
+    if [[ -x $dir/rke2-$1.sh ]]; then echo "$dir/rke2-$1.sh"; return 0; fi
+  done
+  return 1
+}
+
+# Mount points at or below the given directories, deepest first
+mounts_under() {
+  local dir target
+  findmnt -ln -o TARGET | sort -ru | while IFS= read -r target; do
+    for dir in "$@"; do
+      if [[ $target == "$dir" || $target == "$dir"/* ]]; then printf '%s\n' "$target"; fi
+    done
+  done
+}
+
+preflight() {
+  [[ $EUID -eq 0 ]] || die "run as root (sudo $0 ...)"
+  command -v findmnt >/dev/null || die "findmnt is required"
+  if [[ -e /usr/local/bin/k3s ]] || active k3s; then
+    die "k3s is installed: it shares /etc/cni, /var/lib/kubelet and interfaces with RKE2, and this would break it"
+  fi
+  KILLALL=$(rke2_script killall) || KILLALL=''
+  UNINSTALL=$(rke2_script uninstall) || UNINSTALL=''
+  if [[ -z $KILLALL || -z $UNINSTALL ]] && { active rke2-server || active rke2-agent || [[ -e $RKE2_DIR ]]; }; then
+    die "RKE2 is here but its rke2-killall.sh/rke2-uninstall.sh are not; reinstall RKE2 (https://get.rke2.io) to get them back, then re-run"
+  fi
+  local dir
+  for dir in "${LEFTOVERS[@]}" "${UNINSTALLER_DIRS[@]}"; do
+    [[ -z $KEEP_IMAGES || ( $KEEP_IMAGES != "$dir" && $KEEP_IMAGES != "$dir"/* ) ]] ||
+      die "--keep-images $KEEP_IMAGES is inside $dir, which is deleted"
+  done
+  user_kubeconfig
+}
+
+# The kubeconfig kubevirt-rke2-setup exports, if it is still that one
+user_kubeconfig() {
+  local home
+  home=$(getent passwd "${SUDO_USER:-root}" | cut -d: -f6)
+  KUBECONFIG_FILE=$home/.kube/rke2.yaml
+  if ! grep -qs '^current-context: rke2$' "$KUBECONFIG_FILE" ||
+     ! grep -qs 'server: https://127.0.0.1:6443' "$KUBECONFIG_FILE"; then KUBECONFIG_FILE=''; fi
+}
+
+# local-path names a volume's directory pvc-<uid>_<namespace>_<claim>
+list_volumes() {
+  local dir name
+  for dir in "$VOLUMES"/pvc-*_*_*; do
+    [[ -d $dir ]] || continue
+    name=${dir##*/}; name=${name#*_}
+    printf '  %-6s %s\n' "$(du -sh -- "$dir" | cut -f1)" "${name/_//}"
+  done
+}
+
+inventory() {
+  local dir vms
+  log "This deletes"
+  if [[ -n $UNINSTALL ]]; then echo "RKE2, with $UNINSTALL"; else echo "(RKE2 itself is already gone)"; fi
+  if [[ -n $UNINSTALL ]]; then
+    # The volumes below are found without the API, so a broken cluster can be torn down too
+    if vms=$(KUBECONFIG=/etc/rancher/rke2/rke2.yaml timeout 15 "$RKE2_DIR/bin/kubectl" --request-timeout=10s \
+        get virtualmachines.kubevirt.io -A --no-headers \
+        -o custom-columns=NS:.metadata.namespace,NAME:.metadata.name 2>/dev/null); then
+      echo "Virtual machines:"; if [[ -n $vms ]]; then awk '{ print "  " $1 "/" $2 }' <<<"$vms"; else echo "  none"; fi
+    else
+      echo "Virtual machines: all (the API server is not answering, so they cannot be listed)"
+    fi
+  fi
+  if [[ -d $VOLUMES ]]; then echo "Volumes in $VOLUMES (namespace/claim):"; list_volumes; fi
+  echo "Files:"
+  for dir in "${LEFTOVERS[@]}" "$APPARMOR_PROFILE" ${KUBECONFIG_FILE:+"$KUBECONFIG_FILE"}; do
+    if [[ -e $dir ]]; then echo "  $dir"; fi
+  done
+  if [[ -n $KEEP_IMAGES ]]; then echo "Golden images ($GOLDEN_NS) are first moved to $KEEP_IMAGES"; fi
+  if ((REMOVE_FW)); then echo "Firewall rules for ${FW_SOURCES[*]} ${FW_PORTS[*]}"; fi
+}
+
+confirm() {
+  local answer=''
+  if ((YES)); then return 0; fi
+  [[ -t 0 ]] || die "not a terminal: pass --yes to delete without asking"
+  printf '\n'; read -rp "There is no undo. Type 'yes' to delete all of this: " answer || true
+  [[ $answer == yes ]] || die "nothing was changed"
+}
+
+stop_cluster() {
+  [[ -n $KILLALL ]] || return 0
+  log "Stopping RKE2 and every pod and VM"
+  "$KILLALL" >/dev/null 2>&1 || die "$KILLALL failed; run it by hand to see why"
+}
+
+# rm -rf would delete through a mount: the dev container mounts the SecGen checkout, for one
+check_mounts() {
+  local mount left
+  while IFS= read -r mount; do
+    umount -- "$mount" || die "could not unmount $mount; nothing has been deleted"
+  done < <(mounts_under "${RUNTIME_DIRS[@]}")
+  left=$(mounts_under "${LEFTOVERS[@]}" "${UNINSTALLER_DIRS[@]}")
+  [[ -z $left ]] || die "still mounted, so nothing has been deleted (the cluster is stopped); unmount and re-run:
+$left"
+}
+
+keep_images() {
+  [[ -n $KEEP_IMAGES ]] || return 0
+  log "Moving golden images to $KEEP_IMAGES"
+  mkdir -p -- "$KEEP_IMAGES"
+  local disk name found=0
+  # Check them all before moving any
+  for disk in "$VOLUMES"/pvc-*_"$GOLDEN_NS"_*/disk.img; do
+    [[ -f $disk ]] || continue
+    name=${disk%/disk.img}; name=${name##*_}
+    [[ ! -e $KEEP_IMAGES/$name.img ]] || die "$KEEP_IMAGES/$name.img already exists; no volumes have been deleted"
+  done
+  for disk in "$VOLUMES"/pvc-*_"$GOLDEN_NS"_*/disk.img; do
+    [[ -f $disk ]] || continue
+    name=${disk%/disk.img}; name=${name##*_}
+    mv -n -- "$disk" "$KEEP_IMAGES/$name.img"
+    [[ ! -e $disk ]] || die "could not move $disk; no volumes have been deleted"
+    echo "$KEEP_IMAGES/$name.img"; found=1
+  done
+  ((found)) || echo "there are none"
+}
+
+uninstall_rke2() {
+  [[ -n $UNINSTALL ]] || return 0
+  log "Uninstalling RKE2"
+  local out; out=$(mktemp)
+  if ! "$UNINSTALL" >"$out" 2>&1; then tail -20 "$out" >&2; die "$UNINSTALL failed; full output: $out"; fi
+  rm -f "$out"
+}
+
+remove_leftovers() {
+  log "Removing what the uninstaller leaves"
+  if [[ -e $APPARMOR_PROFILE ]]; then
+    apparmor_parser -R "$APPARMOR_PROFILE" 2>/dev/null || true
+    rm -f "$APPARMOR_PROFILE"
+  fi
+  rm -rf --one-file-system -- "${LEFTOVERS[@]}" "${RUNTIME_DIRS[@]}"
+  if host_ovs; then
+    echo "a host Open vSwitch is running: leaving ${OVS_DIRS[*]} and its interfaces"
+  else
+    rm -rf --one-file-system -- "${OVS_DIRS[@]}"
+    # Unloading the module removes Kube-OVN's interfaces (br-int, ovn0, mirror0, ovs-system)
+    if [[ -d /sys/module/openvswitch ]] && ! modprobe -r openvswitch; then
+      echo "WARNING: could not unload openvswitch; Kube-OVN's interfaces go at the next reboot"
+    fi
+  fi
+  # The uninstaller drops flannel's rules but not its (now empty) chain
+  if command -v iptables >/dev/null; then iptables -t nat -X FLANNEL-POSTRTG 2>/dev/null || true; fi
+  if [[ -n $KUBECONFIG_FILE ]]; then rm -f -- "$KUBECONFIG_FILE"; fi
+  # Directories the uninstaller empties but keeps; anything not empty is someone else's
+  local dir
+  if [[ -d /opt/rke2 ]]; then find /opt/rke2 -depth -type d -empty -delete; fi
+  for dir in /opt/cni /var/lib/rancher; do
+    if [[ -d $dir ]]; then rmdir --ignore-fail-on-non-empty "$dir"; fi
+  done
+}
+
+remove_firewall() {
+  ((REMOVE_FW)) || return 0
+  local src port
+  if active firewalld; then
+    log "firewalld: removing the cluster's rules"
+    for src in "${FW_SOURCES[@]}"; do
+      if firewall-cmd -q --permanent --zone=trusted --query-source="$src"; then
+        firewall-cmd -q --permanent --zone=trusted --remove-source="$src"
+      fi
+    done
+    for port in "${FW_PORTS[@]}"; do
+      if firewall-cmd -q --permanent --query-port="$port"; then firewall-cmd -q --permanent --remove-port="$port"; fi
+    done
+    firewall-cmd -q --reload
+  elif command -v ufw >/dev/null && ufw status | grep -q 'Status: active'; then
+    log "ufw: removing the cluster's rules"
+    # Deleting a rule that is not there is not an error to ufw
+    for src in "${FW_SOURCES[@]}"; do ufw delete allow from "$src"; ufw route delete allow from "$src"; done
+    for port in "${FW_PORTS[@]}"; do ufw delete allow "$port"; done
+  else
+    echo "neither ufw nor firewalld is active; no firewall rules removed"
+  fi
+}
+
+verify() {
+  log "Checking"
+  local dir left=0
+  for dir in "${LEFTOVERS[@]}" "$RKE2_DIR" /etc/rancher/rke2 /var/lib/kubelet; do
+    if [[ -e $dir ]]; then echo "still there: $dir"; left=1; fi
+  done
+  if active rke2-server || active rke2-agent; then echo "still running: rke2"; left=1; fi
+  ((left == 0)) || die "the teardown is incomplete"
+  echo "The cluster is gone."
+  if ((REMOVE_FW == 0)); then
+    echo "Firewall rules were left alone; --remove-firewall removes the ones kubevirt-rke2-setup adds."
+  fi
+}
+
+preflight
+inventory
+if ((DRY_RUN)); then printf '\nDry run: nothing was changed.\n'; exit 0; fi
+confirm
+cd /
+stop_cluster
+check_mounts
+keep_images
+uninstall_rke2
+remove_leftovers
+remove_firewall
+verify

@@ -426,8 +426,9 @@ Staged by the release operators. The shift is on the operators' duty sheet.</val
     </utility>
 
     <!-- The chroot escape yields host root and seeds root's home with the core host's file index
-         (matching the game's "Core Host: File Index") and the unsent Albion / Carrow Controls vendor
-         notice, where the description and Tesseract's steer point. flag 4 is NO LONGER leaked here:
+         (matching the game's "Core Host: File Index") and the 2017 Albion / Carrow Controls vendor
+         notice (worded neutrally on whether it was later sent: the game sets that from the m09
+         choice), where the description and Tesseract's steer point. flag 4 is NO LONGER leaked here:
          it now lives in the sealed archive below (zip_file), gated by the core access code the
          envelope hands the player, so reaching host root is not enough. Concept level only, no
          technique. This module now leaks exactly two files and no flag. -->
@@ -448,19 +449,19 @@ key               One hand. One of theirs.
 purge             Armed. Both copies, or nothing.
 alpha             Closed. Papers to Helena.
 beta              Closed. Server left running in Helena. For whoever came.
-notice, albion    2017. Drafted. Not sent.
+notice, albion    2017. Drafted. Held.
 reading, for 0x00 A copy. The original went to Helena.
 for the agent     Sealed. The code is on my desk.</value>
-        <value>VENDOR NOTICE. ALBION / CARROW CONTROLS. DRAFT. NOT SENT.
+        <value>VENDOR NOTICE. ALBION / CARROW CONTROLS. DRAFT, 2017.
 
 To: Carrow Controls, product security.
 Re: remote-management module, RM-4 series.
 
 A flaw in the RM-4 remote-management module lets an unauthenticated operator take control of connected plant equipment. It is present across roughly four hundred UK sites, including the Albion plant. We have held it since 2017.
 
-This notice was drafted so the vendor could issue a fix. It was never sent. SAFETYNET disposition at the time: retain for operational value.
+This notice was drafted so the vendor could issue a fix. SAFETYNET disposition at the time: retain for operational value.
 
-Drafted 2017. Held. Not sent.</value>
+Drafted 2017. Held.</value>
       </input>
     </vulnerability>
 

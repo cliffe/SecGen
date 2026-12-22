@@ -19,6 +19,10 @@
 
   <read_fact>base64_file</read_fact>
   <read_fact>leaked_filename</read_fact>
+  <!-- account has no default_input on purpose: when it is not given, the manifest
+       writes the zip as root into storage_directory. When it is given (an account
+       generator's JSON), the zip goes to /home/<username>/ owned by that account and
+       storage_directory is ignored. A default here would remove the root fallback. -->
   <read_fact>account</read_fact>
   <read_fact>storage_directory</read_fact>
   <read_fact>mode</read_fact>

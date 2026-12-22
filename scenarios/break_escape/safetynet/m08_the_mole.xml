@@ -15,7 +15,7 @@ Virtual machines for the Break Escape SAFETYNET mission 8 narrative experience. 
 
 **safetynet_gitlist_server** (172.16.0.2)
 - Debian 10 desktop system
-- Hosts SAFETYNET's internal GitList repository browser, vulnerable to an argument-injection remote-code-execution flaw that requires no authentication (GitList 0.4.0, CVE-2018-1000533)
+- Hosts SAFETYNET's internal GitList repository browser, vulnerable to an argument-injection remote-code-execution flaw that requires no authentication (GitList 0.4.0, CVE-2014-4511; CVE-2018-1000533 also applies)
 - Contains the mole's operations account, credentials committed into repository history, encrypted ENTROPY correspondence staged in a home directory, and a root-level cache of The Architect's authorisation confirming the Portland deployment database exfiltration
 - Intelligence: the exposed repository (recon), the stashed credentials, the ENTROPY correspondence, and The Architect's signed authorisation with a casualty acknowledgement
 
@@ -316,7 +316,7 @@ SYNC_PASSWORD=changeme</value>
 
 To:      architect@entropy.onion
 From:    svc-planning  (ENTROPY alias: deep_state_drop)
-Subject: M7 package -- delivered
+Subject: Portland package -- delivered
 
 Package delivered: team assignments, response timeline, and the agent's
 identity, all confirmed before the tasking order was issued. Your
@@ -331,7 +331,7 @@ authorisation cached under root once you get there. They spent the night
 choosing which fire to fight and never noticed the vault open behind them.
 
 Awaiting next tasking.
--- N (Insider Threat Initiative)</value>
+-- deep_state_drop (Insider Threat Initiative)</value>
                     <generator type="flag_generator"/>
                   </input>
                 </encoder>

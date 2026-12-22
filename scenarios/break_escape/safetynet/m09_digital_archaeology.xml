@@ -17,13 +17,13 @@ The two machines are reached in different ways, and both are diegetic. The catal
 
 **catalogue_server**
 - Debian 12 desktop system
-- Hosts the archive's catalogue. The public catalogue is browsable, but the restricted index is reachable only by signing in as the catalogue service account.
+- Hosts the archive's catalogue over SSH. The restricted index is reachable only by signing in as the catalogue service account.
 - Catalogue service account `catalogsvc` (password `Catalog!Helena2016`, the duty-desk slip) holds flag 1 in its home: the restricted catalogue index (Series R, R-114 to R-161, restricted cage bay 10)
 - Root's home holds flag 2, the Insider Threat Initiative's ledger (placements 23, candidates 47, WREN / H&amp;L source file HL2015-0477), reached through a sudo rule on a common pager utility
 
 **tomb_beta_server**
 - Debian 12 desktop system
-- Old lightweight web server on a random port, running under the web service account `nostromousr`. Reached through an unauthenticated remote code execution flaw in the web server (no login required).
+- Old lightweight web server on a fixed port, running under the web service account `nostromousr`. Reached through an unauthenticated remote code execution flaw in the web server (no login required).
 - The web service account's home holds flag 3, a SAFETYNET staff credential issued to Dr Adrian Tesseract, which proves who owns the server. The same home holds the vulnerability-holdings record for the Albion control flaw (ref VH-2017-0312, Carrow Controls RM-4), Tesseract's memo to the Disposition Board, and his unsent vendor notice.
 - Root's home holds flag 4, a scheduled job that mirrors to Tomb Gamma, the publication hour, the head start for the cells, and the list of defences. Reached through a sudo rule on a common pager utility.
 

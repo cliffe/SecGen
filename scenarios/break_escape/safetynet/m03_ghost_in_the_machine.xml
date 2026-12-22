@@ -22,7 +22,7 @@ Virtual machines for the Break Escape SAFETYNET mission 3 narrative experience. 
 
 - Enumerate the network and read the service banners (recon): the FTP login banner and the web host's page source
 - Exploit the ProFTPD 1.3.3c distribution source backdoor (compromised 2010 release; no CVE assigned; Metasploit unix/ftp/proftpd_133c_backdoor) for unauthenticated remote root
-- Pull and decode the ROT13-encoded exploit price list from the web host (encoding is not encryption)
+- Pull the exploit price list from the web host and reverse its letter shift, whose key is mailed in the game (encoding is not encryption)
 - Exploit the distcc daemon command execution (CVE-2004-2687, high port 3632; Metasploit unix/misc/distcc_exec) to recover the transaction log
 
 ## Narrative Payoff

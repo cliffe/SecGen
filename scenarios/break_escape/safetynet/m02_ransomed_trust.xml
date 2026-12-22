@@ -17,7 +17,7 @@ You have been deployed to investigate the attack and restore hospital operations
 
 1. **Gain access to the hospital backup server** - The server is running a vulnerable ProFTPD service
 2. **Locate Ghost's operational files** - Evidence of the infiltration is on the system
-3. **Recover the offline backup keys** - These keys can decrypt patient data without paying the ransom
+3. **Find the backup catalogue** - The hospital's recovery console needs it to restore patient data without paying the ransom
 4. **Identify the insider** - Find the evidence that points to who helped ENTROPY in
 5. **Trace ENTROPY's attack methodology** - Understand how they penetrated hospital security
 
@@ -161,9 +161,9 @@ Subject: URGENT -- backdoor in the backup appliance (ProFTPD 1.3.3c)
 
 Dr Kim,
 
-Seventh time of asking. Our backup server is a sealed appliance. Its file-transfer service is ProFTPD 1.3.3c, built from the trojaned 2010 release, which carries a backdoor: remote code execution with no credentials at all.
+Seventh time of asking. Our backup server is a vendor appliance. Its file-transfer service is the vendor's own build of ProFTPD 1.3.3c, made from the trojaned 2010 release, which carries a backdoor: remote code execution with no credentials at all.
 
-I cannot patch it. The service is part of the vendor's firmware, the unit restores that firmware every time it boots, and the vendor ended support in 2019. Every clinical system sends its nightly backup to it over that service.
+I cannot patch it. The vendor ended support in 2019, and every clinical system's backup agent only talks to that build.
 
 I have done what costs nothing. It is firewalled from the internet and only our own systems can reach it. That stops outsiders. It does nothing against anyone who gets a device onto our internal network.
 
@@ -383,7 +383,7 @@ round -- a grievance, not a wage. No money has changed hands. If anyone ever
 traces the badge, let them: SC-4471 leads to a post, not to a payroll.
 
 KEY MATERIAL:
-Ghost's session keys are in the steel lockbox in the server-room rack, behind
+Ghost's per-host keys are in the steel lockbox in the server-room rack, behind
 the sealed case. Its keypad takes the code at the foot of this log.
 
 CONTINGENCY:

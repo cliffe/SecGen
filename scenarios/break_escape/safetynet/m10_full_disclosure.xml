@@ -37,7 +37,7 @@ Virtual machines for the Break Escape SAFETYNET mission 10 narrative experience.
 
 ## Flags
 
-Flag 1 and flag 2 are submitted at the forward post's terminal and the server-hall console. Flag 3 is submitted at the sealed section's hatch in the server hall. Flag 4 is submitted at the core host terminal, after the clock is stopped.
+Flag 1 and flag 2 are submitted at the forward post's terminal and the server-hall console. Flag 3 is submitted at the sealed section's hatch in the server hall. Flag 4 is submitted at the core host terminal; submitting it starts the Seattle release count, which the core console then stops.
 
 ## Integration with Break Escape
 
@@ -209,7 +209,7 @@ ransomware-inc.earlyaccess.pw | buyer_beacon | catalogue</value>
 
     <!-- R30/B7: flag 2 lives in a separate staging account with its own 0600 home, not readable
          from the flag-1 (secmon) foothold. It is gated by the staging sign-in card found in the
-         server hall by the release console (staging / Staging!Copy25). The release operators who
+         server hall by the release console (the card's staging login). The release operators who
          run the staging copy own this login; it opens the staging copy of the release schedule. -->
     <input into_datastore="staging_accounts">
       <generator type="account">
@@ -224,7 +224,8 @@ ransomware-inc.earlyaccess.pw | buyer_beacon | catalogue</value>
         </input>
         <!-- R37: the staging copy of the release schedule, aligned to the game's text
              (Ransomware Incorporated, entries 0001-0003, RETAIN, two early-access shares).
-             Second string is flag 2. -->
+             The backdoor count and the Zero Day collector are left out: the game varies
+             both by carry-over route, so the VM copy stays neutral. Second string is flag 2. -->
         <input into="strings_to_leak">
           <value>THE PUBLICATION. RELEASE SCHEDULE, STAGING COPY.
 92,460 entries, with working detail.
@@ -232,7 +233,7 @@ Fallback: 06:00 UTC, day 13, city by city. Key: all cities, one minute.
 
 CHANNELS
 1. Release servers, this site.
-2. Trojan Horse backdoor. 47 million systems. Queued batch: Seattle.
+2. Trojan Horse backdoor. Queued batch: Seattle.
 
 EARLY ACCESS, 04:00 UTC. Two shares, paid for the theft.
 Zero Day. Collecting on site. Resale not permitted.
@@ -278,7 +279,7 @@ FIRST ENTRIES. SEATTLE.
     </input>
 
     <!-- Two operative accounts, neither an administrator; no root login over SSH.
-         R34: the first is named relops with the duty-sheet password (relops / Release!Shift25),
+         R34: the first is named relops with the duty-sheet password (the login on the duty sheet),
          so the operator duty card the game hands out names a real login on this host. The second
          keeps a random operative name with a strong generated password (the old 'test' password
          was weak and guessable, flagged in the VM review). NOTE: the relops login cannot gate
@@ -451,7 +452,7 @@ alpha             Closed. Papers to Helena.
 beta              Closed. Server left running in Helena. For whoever came.
 notice, albion    2017. Drafted. Held.
 reading, for 0x00 A copy. The original went to Helena.
-for the agent     Sealed. The code is on my desk.</value>
+for the agent     Sealed. Opened with his code.</value>
         <value>VENDOR NOTICE. ALBION / CARROW CONTROLS. DRAFT, 2017.
 
 To: Carrow Controls, product security.
@@ -467,7 +468,7 @@ Drafted 2017. Held.</value>
 
     <!-- flag 4: the sealed archive Tesseract left for the agent, in root's home (0600, root-owned),
          readable only after the chroot escape. The zip is password-protected with the core access
-         code TSRCT-CORE-9F21, which the game's Core Access Code envelope hands the player: this
+         code, which the game's Core Access Code envelope hands the player: this
          MUST equal core_access_key in the game ERB, and the password is case-sensitive. Reaching
          host root is not enough; without the envelope's code the archive stays sealed, so the flag
          cannot be read until the player has physically reached the core. The archive also carries

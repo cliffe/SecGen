@@ -16,8 +16,8 @@ Virtual machines for the Break Escape SAFETYNET mission 5 narrative experience. 
 **qdc_research_server** (172.16.0.2)
 - Debian 10 desktop system
 - Hosts QDC's Bludit-based research portal, with a mismanaged admin account and a vulnerable authenticated image-upload path
-- Contains a manager account used as the insider's exfiltration staging point, and a root-level cache of the operation's authorisation paperwork
-- Intelligence: leaked admin credentials, a manager-level data package manifest, and The Architect's signed deployment authorisation with a casualty projection
+- Contains the research portal's admin account, reused as the insider's exfiltration staging point, and a root-level cache of the operation's authorisation paperwork
+- Intelligence: leaked admin credentials, the staged data package manifest, and The Architect's signed deployment authorisation with a casualty projection
 
 **attack_vm** (172.16.0.3)
 - Kali Linux penetration testing platform
@@ -34,7 +34,7 @@ These VMs are provisioned by the Break Escape game engine via SecGen integration
 - Exploitation frameworks
 - Sudo misconfiguration and access control
   </description>
-  <lab_sheet_url>https://cliffe.github.io/HacktivityLabSheets/labs/safetynet/bludit-cms-exploitation/</lab_sheet_url>
+  <lab_sheet_url>https://cliffe.github.io/HacktivityLabSheets/labs/safetynet/m05-insider-trading/</lab_sheet_url>
 
   <type>ctf-lab</type>
   <type>attack-ctf</type>
